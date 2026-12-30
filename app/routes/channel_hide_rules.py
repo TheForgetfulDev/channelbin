@@ -16,10 +16,10 @@ from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import func
 
 from ..json_numbers import whole_number
-from .. import channel_hiding, db
+from .. import channel_hiding, db, lineup_headings
 from ..database import (Account, Channel, ChannelHideRule,
                         HIDE_TARGETS, HIDE_TARGET_CATEGORY_GLOB, HIDE_TARGET_CATEGORY_EXACT,
-                        HIDE_TARGET_NAME_GLOB)
+                        HIDE_TARGET_LINEUP_REPEAT, HIDE_TARGET_NAME_GLOB)
 from ..db_utils import retry_on_locked
 from ..fmt_utils import iso_or_none
 from ..long_jobs import long_job
@@ -34,7 +34,16 @@ TARGET_LABELS = {
     HIDE_TARGET_CATEGORY_GLOB: 'Category (pattern)',
     HIDE_TARGET_CATEGORY_EXACT: 'Category (exact)',
     HIDE_TARGET_NAME_GLOB: 'Channel name (pattern)',
+    HIDE_TARGET_LINEUP_REPEAT: 'Repeated headings in a lineup',
 }
+
+
+def _headings_payload(rule: ChannelHideRule):
+    """What the headings rule hides now, {'lines', 'lineups'}, or None for any other rule. Not
+    in `match_count`: it follows the lineups' lines, which change at every lineup refresh."""
+    if rule.target != HIDE_TARGET_LINEUP_REPEAT:
+        return None
+    return lineup_headings.totals(int(rule.pattern))
 
 
 def _rule_payload(rule: ChannelHideRule) -> dict:
@@ -51,6 +60,8 @@ def _rule_payload(rule: ChannelHideRule) -> dict:
         'deferred_count': rule.deferred_count,
         # {account id: {matched, deferred}} - None until the rule is counted by account.
         'account_counts': _account_counts_payload(rule),
+        # The headings rule counts lines of the lineups, not channels; None on every other.
+        'headings': _headings_payload(rule),
         'counted_at': iso_or_none(rule.counted_at),
         'created_at': iso_or_none(rule.created_at),
         'updated_at': iso_or_none(rule.updated_at),
@@ -104,6 +115,13 @@ def _parse_account_id(data, key='account_id'):
     return account_id
 
 
+def _check_scope(target, account_id):
+    """The headings rule reads every lineup, and a lineup is a provider's as often as an
+    account's, so it is never one account's."""
+    if target == HIDE_TARGET_LINEUP_REPEAT and account_id is not None:
+        raise ValueError('The rule for repeated headings is for every lineup, not for one account.')
+
+
 def _duplicate_of(target, pattern, account_id, exclude_id=None):
     """The existing rule this one would duplicate, or None.
 
@@ -111,6 +129,10 @@ def _duplicate_of(target, pattern, account_id, exclude_id=None):
     naming the rule instead of an IntegrityError - the indexes are the backstop that keeps
     the pair a safe dict key, not the user-facing check.
     """
+    if target == HIDE_TARGET_LINEUP_REPEAT:
+        # One limit: with two, the lower would answer for both.
+        q = ChannelHideRule.query.filter_by(target=target)
+        return (q if exclude_id is None else q.filter(ChannelHideRule.id != exclude_id)).first()
     q = ChannelHideRule.query.filter_by(target=target, pattern=pattern)
     q = (q.filter(ChannelHideRule.account_id.is_(None)) if account_id is None
          else q.filter(ChannelHideRule.account_id == account_id))
@@ -227,6 +249,7 @@ def preview_rule():
         account_id = _parse_account_id(data)
         target = data.get('target')
         pattern = channel_hiding.validate_pattern(target, data.get('pattern'))
+        _check_scope(target, account_id)
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
     out = channel_hiding.preview(target, pattern, account_id)
@@ -262,6 +285,7 @@ def create_rule():
         account_id = _parse_account_id(data)
         target = data.get('target')
         pattern = channel_hiding.validate_pattern(target, data.get('pattern'))
+        _check_scope(target, account_id)
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
 
@@ -309,6 +333,7 @@ def update_rule(rule_id):
     try:
         pattern = channel_hiding.validate_pattern(target, pattern)
         account_id = _parse_account_id(data) if 'account_id' in data else rule.account_id
+        _check_scope(target, account_id)
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
     enabled = bool(data.get('enabled', rule.enabled))

@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import accounts, channel_hiding, db  # noqa: E402
 from app.accounts import _do_sync  # noqa: E402
 from app.database import (Account, Channel, ChannelHideRule,  # noqa: E402
-                          HIDE_TARGET_NAME_GLOB, XtreamAccount)
+                          HIDE_TARGET_LINEUP_REPEAT, HIDE_TARGET_NAME_GLOB, XtreamAccount)
 from sim import load_world, serve_for_test  # noqa: E402
 from tests.support import make_test_app, seed  # noqa: E402
 
@@ -62,9 +62,15 @@ class FirstSyncCountsTests(unittest.TestCase):
         self._sync()
         hidden = db.session.get(Account, self.account_id).hidden_channel_count
         self.assertGreater(hidden, 0, 'the world lists divider rows for the rules to hide')
-        for rule in ChannelHideRule.query.all():
+        # The rule for a lineup's repeated headings matches no channel and keeps no count here
+        # (dev/changelog/2471).
+        of_lineups = ChannelHideRule.query.filter_by(target=HIDE_TARGET_LINEUP_REPEAT).all()
+        self.assertEqual([r.match_count for r in of_lineups], [None])
+        counted = ChannelHideRule.query.filter(
+            ChannelHideRule.target != HIDE_TARGET_LINEUP_REPEAT).all()
+        for rule in counted:
             self.assertEqual(rule.match_count, _expected_matches(rule), rule.pattern)
-        self.assertGreaterEqual(sum(r.match_count for r in ChannelHideRule.query.all()), hidden)
+        self.assertGreaterEqual(sum(r.match_count for r in counted), hidden)
 
     def test_the_channel_count_is_written_before_the_hidden_count(self):
         seen = []

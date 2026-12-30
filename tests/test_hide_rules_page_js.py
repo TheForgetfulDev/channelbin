@@ -29,7 +29,7 @@ from tests.support import seed  # noqa: E402
 from app import channel_hiding, db  # noqa: E402
 from app.database import (  # noqa: E402
     ChannelHideRule, HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_CATEGORY_GLOB,
-    HIDE_TARGET_NAME_GLOB)
+    HIDE_TARGET_LINEUP_REPEAT, HIDE_TARGET_NAME_GLOB)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'hide_rules_page.mjs')
@@ -91,6 +91,12 @@ def _observe():
         resp = t.app.test_client().get(
             '/channels/hide-rules?new=category_exact&pattern=UK%7C%20News')
         with open(os.path.join(tmp, 'prefill.html'), 'w', encoding='utf-8') as f:
+            f.write(resp.get_data(as_text=True))
+        with t.app.app_context():
+            db.session.add(ChannelHideRule(target=HIDE_TARGET_LINEUP_REPEAT, pattern='20'))
+            db.session.commit()
+        resp = t.app.test_client().get('/channels/hide-rules')
+        with open(os.path.join(tmp, 'headings.html'), 'w', encoding='utf-8') as f:
             f.write(resp.get_data(as_text=True))
         proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO],
                               capture_output=True, text=True, timeout=120, cwd=REPO)
@@ -286,6 +292,35 @@ class OpenedWithARuleTests(unittest.TestCase):
         got = _observe()['saving']
         self.assertEqual(got['errors'], [])
         self.assertEqual((got['disabled'], got['label'], got['saves']), (True, 'Saving…', 1))
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class HeadingsRuleTests(unittest.TestCase):
+    """The rule for a lineup's repeated headings (dev/changelog/2471)."""
+
+    def test_its_row_reads_in_words_and_counts_lineup_lines(self):
+        got = _observe()['headings']
+        self.assertEqual(got['errors'], [])
+        self.assertTrue(got['row'][0].startswith('Repeated headings'), got['row'])
+        self.assertTrue(got['row'][1].startswith('More than 20 names on one stream'), got['row'])
+        self.assertEqual(got['row'][2:], ['Every lineup', '0lineup lines'])
+        self.assertIn('not channels', got['tip'])
+
+    def test_add_rule_opens_the_one_there_is_with_what_goes_and_what_stays(self):
+        got = _observe()['headings']
+        self.assertEqual((got['title'], got['number'], got['account'], got['save_disabled']),
+                         ('Edit rule - repeated headings', '20', False, False))
+        self.assertEqual(got['save_off'], {'abc': True, '0': True, '': True, '15': False})
+        self.assertEqual(got['calls'], [{
+            'url': '/api/channel-hide-rules/preview', 'method': 'POST',
+            'body': {'target': 'lineup_repeat', 'account_id': None, 'pattern': '20'}}])
+        self.assertEqual(got['headline'], '5 lineup lines in Curated')
+        self.assertEqual(got['rows'], [
+            ['NBC4 names', 'OHIO, <b>UTAH</b>3 lineup lines', 'NBC HD'],
+            ['NCAAF 85:4 names', 'GOLF2 lineup lines', 'None'],
+            ['ELSEWHERE4 names', 'None0 lineup lines', 'None']])
+        self.assertIn('1 channel has no line left to be shown under: "NCAAF 85:".', got['warn'])
 
 
 if __name__ == '__main__':

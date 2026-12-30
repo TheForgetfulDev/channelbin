@@ -25,6 +25,10 @@
    ("a class styled only in one page's <style> block must never be reused elsewhere").
    ══════════════════════════════════════════════════════════════════════════ */
 
+/* The headings rule's preview: a row per channel, so it needs more height than a name list. */
+.preview-table-wrap.hr-headings { max-height: 320px; margin-top: 10px; }
+.hr-lead { margin: 0 0 14px; }
+
 /* The category picker's account pills (a dialog's own: the page's Account is a + Filter value). */
 .scope-row { display: flex; align-items: center; gap: 12px; margin: 18px 0 6px; flex-wrap: wrap; }
 .scope-label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted);
@@ -127,6 +131,15 @@
 @media (max-width: 960px) {
   .rule-form-row { flex-direction: column; }
   .picker-toolbar .cat-search { flex-basis: 100%; }
+  /* Three columns of names do not fit a phone's dialog: each channel is a block, its two lists
+     under it with their headings. */
+  .hr-headings thead { display: none; }
+  .hr-headings table.tbl, .hr-headings tbody, .hr-headings tr, .hr-headings td { display: block; }
+  .hr-headings tr { padding: 6px 0; border-bottom: 1px solid var(--border-soft); }
+  .hr-headings tr:last-child { border-bottom: none; }
+  .hr-headings table.tbl td { border: none; white-space: normal; }
+  .hr-headings td[data-label]::before { content: attr(data-label); display: block;
+    font-size: var(--fs-2xs); font-weight: 600; color: var(--text-faint); }
 }
 </style>
 
@@ -140,8 +153,10 @@
     EPG database. If you hide a channel that already exists in your TV Guide or a merged
     channel, it will stay visible until you remove it from there. Some commonly used filters
     (ones that hide the divider rows providers list between sections, such as
-    <code>#### US CLASSIC ####</code>) are included out of the box. You can edit, disable, or
-    delete them if you wish.
+    <code>#### US CLASSIC ####</code>) are included out of the box. So is one for lineups that
+    list one stream under a long run of names to make headings such as
+    <code>ALABAMA</code>: it hides those lines and leaves the one with the channel's own name.
+    You can edit, disable, or delete them if you wish.
   {% endcall %}
 {% endcall %}
 

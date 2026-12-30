@@ -154,6 +154,9 @@ _BF_DEFAULT_HIDE_RULES = 'm098.default_hide_rules'
 #: Discharged by channel_hiding.backfill_rule_account_counts() from create_app(): the counts
 #: are refresh_rule_stats(), which is ORM code a step cannot call.
 _BF_HIDE_RULE_ACCOUNT_COUNTS = 'm143.hide_rule_account_counts'
+#: Discharged by channel_hiding.apply_lineup_heading_rule() from create_app(): which lines are
+#: headings is asked by app/lineup_headings.py, which is ORM code a step cannot call.
+_BF_LINEUP_HEADING_RULE = 'm229.lineup_heading_rule'
 _BF_PROVIDER_EPG_ORDER = 'm148.provider_epg_order'
 #: Discharged by output_arrangement.backfill() from create_app(): the output's rows in today's
 #: order are output_feed's catalog, ORM code a step cannot call (dev/changelog/1797).
@@ -6865,6 +6868,25 @@ def _m228_player_stretch_readings(conn, cur):
     conn.commit()
 
 
+def _m229_lineup_heading_rule(conn, cur):
+    """channel_hide_rules: the rule that hides a lineup's repeated headings, on an install that
+    predates it (dev/changelog/2471). A fresh install gets the same rule from create_app()'s seed,
+    and each runs once, so a rule the user deletes stays deleted.
+
+    The obligation is registered first: a rule hides nothing until
+    channel_hiding.apply_lineup_heading_rule() has run. Re-runnable from the top: a rule of this
+    kind already there is left as it is."""
+    if not cur.execute('PRAGMA table_info(channel_hide_rules)').fetchall():
+        return
+    _register_backfill(conn, cur, _BF_LINEUP_HEADING_RULE)
+    if cur.execute("SELECT 1 FROM channel_hide_rules WHERE target = 'lineup_repeat'").fetchone():
+        return
+    # duplicated from app/lineup_headings.py::DEFAULT_LIMIT - a shipped step freezes its data
+    cur.execute('INSERT INTO channel_hide_rules (account_id, target, pattern, enabled, created_at) '
+                "VALUES (NULL, 'lineup_repeat', '20', 1, ?)", (_utc_stamp(),))
+    log.info("Added the default hide rule for a lineup's repeated headings")
+
+
 def _m224_login_can_rewind(conn, cur):
     """output_feed_logins.can_rewind: whether a ChannelBin TV on the login may pause and rewind
     live TV, yes for every login there is (dev/changelog/2453). Re-runnable from the top: the ADD
@@ -8001,6 +8023,8 @@ SCHEMA_MIGRATIONS = [
           'which channels it holds back', _m227_own_category_bars),
     (228, 'player_stretch_readings: what a ChannelBin TV said it was drawing during each stretch of '
           'a play', _m228_player_stretch_readings),
+    (229, "channel_hide_rules: the default rule that hides a lineup's repeated headings",
+     _m229_lineup_heading_rule),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

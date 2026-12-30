@@ -59,10 +59,19 @@ function wireSortHeaders(root, sortState, onSort) {
 // follow what it shows. Account is a rule's own: "Account is X" lists X's rules and no others
 // (a rule for every account is "Every account"), and Matches counts them on X alone.
 let table = null;
-const KIND_TONE = { name_glob: 'b-done', category_glob: 'b-sched', category_exact: 'b-sched' };
+const KIND_TONE = { name_glob: 'b-done', category_glob: 'b-sched', category_exact: 'b-sched', lineup_repeat: 'b-auto' };
 // What a rule hides by, in the words the list and its Type filter use (mockup 100); the
 // server's longer labels (CFG.targetLabels) stay the dialogs'.
-const KIND_LABEL = { category_exact: 'Category', category_glob: 'Category pattern', name_glob: 'Channel name pattern' };
+const KIND_LABEL = { category_exact: 'Category', category_glob: 'Category pattern', name_glob: 'Channel name pattern',
+  lineup_repeat: 'Repeated headings' };
+// The rule for a lineup's repeated headings (dev/changelog/2471): its "pattern" is a number of
+// names, it is for every lineup, and it counts lines of the lineups rather than channels.
+const HEADINGS = 'lineup_repeat';
+const HEADINGS_DEFAULT = '20';
+const isHeadings = (r) => r.target === HEADINGS;
+const linesWord = (n) => `${nf(n)} lineup line${n === 1 ? '' : 's'}`;
+// What a rule is called where its pattern stands: a number alone would say nothing.
+const ruleName = (r) => (isHeadings(r) ? `More than ${nf(parseInt(r.pattern, 10))} names on one stream` : r.pattern);
 
 function accountById(id) { return CFG.accounts.find(a => a.id === id) || null; }
 function accountLabel(accountId) { return accountId == null ? 'Every account' : ((accountById(accountId) || {}).name || `Account ${accountId}`); }
@@ -107,6 +116,7 @@ function accountChannels(id) { return (accountById(id) || {}).channels || 0; }
 // which is not the same as matching nothing on those accounts.
 function scopedCounts(r) {
   const ids = scopeIds();
+  if (isHeadings(r)) return { counted: true, matched: r.headings.lines, deferred: 0, parts: [], scopeTotal: 0 };
   if (!ids.length) {
     return { counted: true, matched: r.match_count, deferred: r.deferred_count, parts: [],
       scopeTotal: r.account_id ? accountChannels(r.account_id) : CFG.totals.channels };
@@ -125,6 +135,11 @@ function scopedCounts(r) {
 
 function matchesCellHtml(r) {
   const c = scopedCounts(r);
+  if (isHeadings(r)) {
+    const where = r.headings.lineups.length ? ` in ${joinLabels(r.headings.lineups)}` : '';
+    const says = r.enabled ? 'hidden by this rule' : 'this rule would hide';
+    return `<span class="tip-plain" data-tip="${escHtml(`${linesWord(c.matched)}${where} ${says}.\nThese are lines of your lineups, not channels, so the numbers above do not count them.`)}">${nf(c.matched)}</span><div class="small text-faint">lineup lines</div>`;
+  }
   if (!c.counted) {
     return '<span class="tip-plain" data-tip="Not counted by account yet.\nIt is counted the next time your rules are applied to your channels, at the latest when an account next syncs.">-</span>';
   }
@@ -143,12 +158,13 @@ function matchesCellHtml(r) {
 // kept-visible note, and "Not counted yet" for a rule with no per-account split.
 function phoneHidesLine(r) {
   const c = scopedCounts(r);
+  if (isHeadings(r)) return `${r.enabled ? 'Hides' : 'Would hide'} ${linesWord(c.matched)}`;
   if (!c.counted) return 'Not counted by account yet';
   return `Hides ${nf(c.matched)}${c.deferred > 0 ? ` <span class="text-warning">+${nf(c.deferred)} kept visible</span>` : ''}`;
 }
 
 function ruleSwitchHtml(r) {
-  return `<label class="switch tip-plain" data-tip="${r.enabled ? 'Enabled: this rule is being applied.' : 'Disabled: kept for later, not applied right now.'}"><input type="checkbox" ${r.enabled ? 'checked' : ''} data-act="toggle-rule" data-id="${r.id}" aria-label="Rule ${escHtml(r.pattern)} enabled"><span class="knob"></span></label>`;
+  return `<label class="switch tip-plain" data-tip="${r.enabled ? 'Enabled: this rule is being applied.' : 'Disabled: kept for later, not applied right now.'}"><input type="checkbox" ${r.enabled ? 'checked' : ''} data-act="toggle-rule" data-id="${r.id}" aria-label="Rule ${escHtml(ruleName(r))} enabled"><span class="knob"></span></label>`;
 }
 
 function ruleMenuHtml(r) {
@@ -163,12 +179,12 @@ const RULE_COLS = [
     sort: r => `${Object.keys(CFG.targetLabels).indexOf(r.target)}|${r.pattern.toLowerCase()}`,
     cell: r => `<span class="badge ${KIND_TONE[r.target] || 'b-neutral'}">${escHtml(KIND_LABEL[r.target] || r.target)}</span>` +
       `<span class="pc-only">${accountPillOrAll(r)}</span><span class="pc-only">${ruleSwitchHtml(r)}</span>` },
-  { k: 'pattern', label: 'Pattern', cls: 'pc-main', sort: r => r.pattern.toLowerCase(),
-    cell: r => `<code>${escHtml(r.pattern)}</code><div class="pc-only small text-faint">${phoneHidesLine(r)}</div>` },
+  { k: 'pattern', label: 'Pattern', cls: 'pc-main', sort: r => ruleName(r).toLowerCase(),
+    cell: r => `${isHeadings(r) ? escHtml(ruleName(r)) : `<code>${escHtml(r.pattern)}</code>`}<div class="pc-only small text-faint">${phoneHidesLine(r)}</div>` },
   { k: 'acct', label: 'Account', sort: r => (r.account_id == null ? '' : accountLabel(r.account_id).toLowerCase()),
     cell: r => accountPillOrAll(r) },
   { k: 'matches', label: 'Matches', cls: 'num', start: -1, up: 'fewest first', down: 'most first',
-    tip: 'Matches.\nChannels the rule hides on the accounts in view. Its number\'s tooltip splits them by account.',
+    tip: 'Matches.\nChannels the rule hides on the accounts in view, or lines of your lineups for repeated headings. Its number\'s tooltip says more.',
     sort: r => { const c = scopedCounts(r); return c.counted ? c.matched : null; },
     cell: r => matchesCellHtml(r) },
   { k: 'on', label: 'Enabled', start: -1, up: 'disabled first', down: 'enabled first',
@@ -177,6 +193,7 @@ const RULE_COLS = [
 ];
 
 function accountPillOrAll(r) {
+  if (isHeadings(r)) return '<span class="text-faint">Every lineup</span>';
   return r.account_id == null ? '<span class="text-faint">Every account</span>' : accountPill(accountById(r.account_id) || { name: accountLabel(r.account_id) });
 }
 
@@ -226,6 +243,11 @@ function onToggleRule(cb) {
     })
     .then((data) => {
       if (!data) return;
+      if (isHeadings(data.rule)) {
+        afterSave(data, enabled ? `Rule turned on. It hides ${linesWord(data.rule.headings.lines)}.`
+          : 'Rule turned off. The lines it hid are listed again.');
+        return;
+      }
       afterSave(data, enabled
         ? `Rule turned on. Re-applying to ${nf(data.rule.match_count)} channels...`
         : 'Rule turned off. Channels it matched may become visible again.');
@@ -241,8 +263,8 @@ function confirmDeleteRule(id) {
   if (!r) return;
   confirmModal({
     title: 'Delete rule',
-    message: `Delete the rule ${r.pattern}?`,
-    consequence: 'Channels it currently hides become visible again, unless another rule or your own hide still covers them.',
+    message: isHeadings(r) ? 'Delete the rule for repeated headings?' : `Delete the rule ${r.pattern}?`,
+    consequence: isHeadings(r) ? 'The lines it hides are listed again, unless another rule or your own hide still covers them.' : 'Channels it currently hides become visible again, unless another rule or your own hide still covers them.',
     confirmLabel: 'Delete rule',
     danger: true,
   }).then((ok) => {
@@ -279,6 +301,7 @@ function openWizStepKind() {
     body.innerHTML = typeChoiceHtml('hr-kind', [
       { value: 'category', title: 'Provider categories', meta: 'Hide all channels found in one or more categories.' },
       { value: 'channel', title: 'Channel names', meta: 'Hide channels that match a pattern, e.g. everything starting with "24/7".' },
+      { value: 'headings', title: 'Repeated headings in a lineup', meta: 'Hide lines like "ALABAMA" or "FOOTBALL" that a lineup lists as channels but are only labels.' },
     ], state.kind);
   }
   body.addEventListener('change', (e) => { if (e.target.name === 'hr-kind') { state.kind = e.target.value; render(); } });
@@ -291,7 +314,12 @@ function openWizStepKind() {
       { label: 'Continue', class: 'btn btn-primary', onClick: (close) => {
         close();
         lastWizKind = state.kind;
-        if (state.kind === 'channel') {
+        if (state.kind === 'headings') {
+          // There is one such rule, so with one saved this opens it.
+          const have = RULES.find(isHeadings);
+          if (have) openPatternForm(have);
+          else openPatternForm(null, { target: HEADINGS, account_id: null, pattern: HEADINGS_DEFAULT, onBack: openWizStepKind });
+        } else if (state.kind === 'channel') {
           openPatternForm(null, { target: 'name_glob', account_id: defaultAccountForForm(), onBack: openWizStepKind });
         } else {
           openCategoryModeChoice(openWizStepKind);
@@ -339,7 +367,41 @@ let formState = null;   // { editingId, target, account_id, pattern, confirmed }
 let previewTimer = null;
 let previewSeq = 0;     // ignore a stale preview response overtaken by a newer keystroke
 
+function headingsFormBodyHtml() {
+  return `
+    <p class="preview-hint hr-lead">Some lineups put labels between their channels by listing one stream again and again under other names. This hides a stream's lines when one lineup lists it under more names than this. A line with the name your accounts use for the stream stays.</p>
+    <div class="rule-form-row">
+      <label><span class="fl-label">Hide when one stream has more than this many names</span>
+        <input type="text" inputmode="numeric" id="rf-pattern" class="mono" autocomplete="off" value="${escHtml(formState.pattern)}">
+      </label>
+    </div>
+    <div class="preview-section-t">What this will hide</div>
+    <div class="preview-box" id="rf-preview"></div>`;
+}
+
+const NAMES_SHOWN = 6;
+function namesCell(names) {
+  if (!names.length) return '<span class="text-faint">None</span>';
+  const more = names.length - NAMES_SHOWN;
+  return `<span class="tip-plain" data-tip="${escHtml(names.join(', '))}">${escHtml(names.slice(0, NAMES_SHOWN).join(', '))}${more > 0 ? ` and ${nf(more)} more` : ''}</span>`;
+}
+
+// The preview of the headings rule: each stream over the limit with what goes and what stays,
+// and first the ones left with no line at all, since a real channel could be among them.
+function headingsPreviewHtml(h) {
+  if (!h.streams.length) return '<div class="preview-headline">Nothing to hide</div><span class="preview-hint">No lineup lists one stream under that many names.</span>';
+  const bare = h.streams.filter((s) => s.left_out);
+  const bareHtml = bare.length
+    ? `<div class="warn-box"><strong>${nf(bare.length)} ${bare.length === 1 ? 'channel has' : 'channels have'} no line left to be shown under:</strong> ${escHtml(joinLabels(bare.map((s) => `"${s.name}"`)))}. ${bare.length === 1 ? 'It is' : 'They are'} hidden from search. If one is a real channel, set one of its lines to always show on its lineup's page.</div>` : '';
+  return `<div class="preview-headline"><span class="n">${nf(h.lines)}</span> lineup ${h.lines === 1 ? 'line' : 'lines'}${h.lineups.length ? ` in ${escHtml(joinLabels(h.lineups))}` : ''}</div>${bareHtml}
+    <div class="preview-table-wrap hr-headings table-scroll"><table class="tbl">
+      <thead><tr><th>Channel</th><th>Hidden</th><th>Still shown</th></tr></thead>
+      <tbody>${h.streams.map((s) => `<tr><td>${escHtml(s.name)}<div class="small text-faint">${nf(s.names)} names</div></td><td data-label="Hidden">${namesCell(s.hides)}<div class="small text-faint">${linesWord(s.lines)}</div></td><td data-label="Still shown">${namesCell(s.keeps)}</td></tr>`).join('')}</tbody>
+    </table></div>`;
+}
+
 function patternFormBodyHtml() {
+  if (isHeadings(formState)) return headingsFormBodyHtml();
   const accOpts = [`<option value="">All accounts</option>`]
     .concat(CFG.accounts.map(a => `<option value="${a.id}" ${formState.account_id === a.id ? 'selected' : ''}>${escHtml(a.name)}</option>`));
   const exact = formState.target === 'category_exact';
@@ -363,7 +425,8 @@ function patternFormBodyHtml() {
 }
 
 function wireFormInputs(onChange) {
-  document.getElementById('rf-account').addEventListener('change', (e) => {
+  const accountSelect = document.getElementById('rf-account');   // not on the headings form
+  if (accountSelect) accountSelect.addEventListener('change', (e) => {
     formState.account_id = e.target.value ? parseInt(e.target.value, 10) : null;
     formState.confirmed = false;
     onChange();
@@ -397,7 +460,7 @@ function sampleTableHtml(items, colLabel, matchedTotal) {
 function renderPreview(onConfirmChange) {
   const el = document.getElementById('rf-preview');
   if (!el) return;
-  if (!formState.pattern) { el.innerHTML = '<span class="preview-hint">Type a pattern to see what it would hide.</span>'; onConfirmChange(null); return; }
+  if (!formState.pattern) { el.innerHTML = `<span class="preview-hint">Type a ${isHeadings(formState) ? 'number' : 'pattern'} to see what it would hide.</span>`; onConfirmChange(null); return; }
   const seq = ++previewSeq;
   jsonFetch(`${API_BASE}/preview`, { method: 'POST', body: JSON.stringify({
     target: formState.target, account_id: formState.account_id, pattern: formState.pattern }) })
@@ -412,6 +475,7 @@ function renderPreview(onConfirmChange) {
 function renderPreviewResult(p, onConfirmChange) {
   const el = document.getElementById('rf-preview');
   if (!el) return;
+  if (p.headings) { el.innerHTML = headingsPreviewHtml(p.headings); onConfirmChange(p); return; }
   const scopeName = formState.account_id ? accountLabel(formState.account_id) : 'all accounts';
   const deferredHtml = p.deferred ? ` <span style="color:var(--warn)">(${nf(p.deferred)} kept visible)</span>` : '';
   let tablesHtml = '';
@@ -466,7 +530,7 @@ function openPatternForm(existingRule, opts) {
   footer.push({ label: isEdit ? 'Save' : 'Save rule', class: 'btn btn-primary', onClick: (close, btn) => trySaveForm(close, btn) });
 
   const modal = buildModal({
-    title: isEdit ? 'Edit rule' : (formState.target === 'name_glob' ? 'Add rule - channel name pattern'
+    title: isHeadings(formState) ? `${isEdit ? 'Edit rule' : 'Add rule'} - repeated headings` : isEdit ? 'Edit rule' : (formState.target === 'name_glob' ? 'Add rule - channel name pattern'
       : (formState.target === 'category_exact' ? 'Add rule - a whole category' : 'Add rule - category pattern')),
     body: patternFormBodyHtml(),
     onClose: () => { activeWizardOverlay = null; },
@@ -477,7 +541,8 @@ function openPatternForm(existingRule, opts) {
   const updateSaveState = (p) => {
     if (saveBtn.dataset.running) return;
     const dup = duplicateRuleExists();
-    saveBtn.disabled = !formState.pattern || dup || (p && p.hides_everything && !formState.confirmed);
+    const badNumber = isHeadings(formState) && !/^\s*0*[1-9]\d{0,8}\s*$/.test(formState.pattern);
+    saveBtn.disabled = !formState.pattern || badNumber || dup || (p && p.hides_everything && !formState.confirmed);
     saveBtn.title = dup ? 'That rule already exists.' : '';
   };
   wireFormInputs(() => renderPreview(updateSaveState));
@@ -487,6 +552,7 @@ function openPatternForm(existingRule, opts) {
 // What a saved rule reaches, for its toast: channels, and the lineup lines when it hides any.
 function savedReach(preview) {
   const p = preview || {};
+  if (p.headings) return linesWord(p.headings.lines);
   const lines = p.lineups ? p.lineups.lines : 0;
   const channels = `${nf(p.matched || 0)} channel${p.matched === 1 ? '' : 's'}`;
   return lines ? `${channels} and ${nf(lines)} lineup line${lines === 1 ? '' : 's'}` : channels;
@@ -892,7 +958,7 @@ const holder = document.getElementById('rules-section');
 table = createPlainTable({
   el: holder, rows: RULES, key: r => r.id, noun: 'rule', per: 100,
   rowCls: r => (r.enabled ? '' : 'row-dim'),
-  search: { hint: 'Find a rule by its pattern', text: r => r.pattern },
+  search: { hint: 'Find a rule by its pattern', text: r => (isHeadings(r) ? `${KIND_LABEL[HEADINGS]} ${ruleName(r)}` : r.pattern) },
   dims: RULE_DIMS, sort: { k: 'type', dir: 1 }, cols: RULE_COLS,
   empty: `<div class="empty-state">${iconTile('nav-hide-rules', 'violet')}<b>No rules yet</b><span>Add rule makes one.</span></div>`,
   onPaint: renderTiles,

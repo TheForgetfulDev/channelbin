@@ -369,6 +369,8 @@ def create_app(config_overrides=None, start_scheduler=True):
         # Migration 143's: the per-account rule counts are refresh_rule_stats(), ORM code
         # (dev/changelog/1678).
         channel_hiding.backfill_rule_account_counts()
+        # Migration 229's: which lines of a lineup are headings is ORM code (dev/changelog/2471).
+        channel_hiding.apply_lineup_heading_rule()
         # Migration 187's: which accounts are really curated lists, asked once. Each becomes a
         # lineup in the background (app/lineup_conversion.py), never during the upgrade.
         from . import lineup_conversion
@@ -1120,18 +1122,21 @@ def _seed_default_tags():
 
 
 def _seed_default_hide_rules():
-    """The divider-row hide rules, once, on the startup that creates the database. An older
-    install gets the same rules from migration 98 instead, and neither ever runs twice, so a
+    """The hide rules for divider rows and for a lineup's repeated headings, once, on the startup that creates the database. An older
+    install gets the same rules from migrations 98 and 229 instead, and neither ever runs twice, so a
     rule the user deletes stays deleted. Nothing to recompute: a new database has no channels.
 
     Startup-only commit, outside retry_on_locked for the same reason as _seed_default_tags."""
     from .channel_hiding import DEFAULT_NAME_GLOBS
-    from .database import ChannelHideRule, HIDE_TARGET_NAME_GLOB
+    from .database import (ChannelHideRule, HIDE_TARGET_LINEUP_REPEAT,
+                           HIDE_TARGET_NAME_GLOB)
+    from .lineup_headings import DEFAULT_LIMIT
     for pattern in DEFAULT_NAME_GLOBS:
         db.session.add(ChannelHideRule(target=HIDE_TARGET_NAME_GLOB, pattern=pattern))
+    db.session.add(ChannelHideRule(target=HIDE_TARGET_LINEUP_REPEAT, pattern=str(DEFAULT_LIMIT)))
     db.session.commit()
-    logging.getLogger(__name__).info('Seeded %d default hide rules for provider divider rows',
-                                     len(DEFAULT_NAME_GLOBS))
+    logging.getLogger(__name__).info('Seeded %d default hide rules for divider rows and headings',
+                                     len(DEFAULT_NAME_GLOBS) + 1)
 
 
 def _ensure_dvr_dir(cfg):

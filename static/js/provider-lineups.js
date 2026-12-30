@@ -502,7 +502,8 @@
   let picker = null;
   const isHidden = (e) => !!e.hidden;
   const WHY = { manual: 'you hid it by hand', name_glob: 'its name matches a hide rule',
-    category_glob: 'its category matches a hide rule', category_exact: 'its whole category is hidden' };
+    category_glob: 'its category matches a hide rule', category_exact: 'its whole category is hidden',
+    lineup_repeat: 'it is one of many names the lineup gives one stream, so it reads as a heading' };
 
   const chipsOf = (entries, owner) => {
     const ch = entries.filter((e) => e.state !== ENTRY().NO_ID);
