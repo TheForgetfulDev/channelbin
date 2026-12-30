@@ -42,7 +42,7 @@ from sqlalchemy import and_, or_
 
 from . import db, sports_feed, sports_match, sports_results
 from .channel_events import says_nothing_on
-from .database import (Channel, ChannelGroup, ChannelGroupMember, OutputDynamicMember, ProviderChannel,
+from .database import (Channel, ChannelGroup, ChannelGroupMember, OutputDynamicMember, OutputListing, ProviderChannel,
                        SportsEvent, SportsFollow, SportsLeague, SportsTeam, SportsUpNextChannel)
 from .db_utils import chunked, retry_on_locked
 from .fmt_utils import counted
@@ -304,12 +304,15 @@ class _Listed:
 
 def _listed_channels(channel_ids) -> dict:
     """{channel id: _Listed}. Three queries, the first one per 5,000 channels: the channels, the
-    merged channels on the IPTV output that hold them, and what its dynamic categories send."""
+    merged channels on the IPTV output that hold them, and what its dynamic categories and the
+    owner's own send. A category's own Hide is not asked."""
     if not channel_ids:
         return {}
     from .dynamic_categories import sent_filter
+    from .output_listings import sent_filter as own_sent
     dynamic = db.session.query(OutputDynamicMember.provider_channel_id,
                                OutputDynamicMember.group_id).filter(sent_filter()).all()
+    dynamic += db.session.query(OutputListing.provider_channel_id, OutputListing.group_id).filter(own_sent()).all()
     sent, sent_groups = {pc for pc, _g in dynamic if pc}, {g for _pc, g in dynamic if g}
     merged = {}
     for pc, group_id, name in (

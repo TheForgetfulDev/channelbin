@@ -626,6 +626,9 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
     sole = _sole_carrier(old)
     if sole:
         carry_member(old.provider_channel_id, new.provider_channel_id)
+        # And its places in the owner's own categories, the same way (D24).
+        from .output_listings import carry as carry_listings
+        carry_listings({old.provider_channel_id: new.provider_channel_id})
     # Its answers keeping it off games go too, as a person's word about the channel that now
     # stands in its place; the next match run marks the new channel's listings
     # (channel_avoids.repoint, dev/changelog/1889).

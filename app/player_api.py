@@ -120,6 +120,7 @@ READING_WORDS = {'decoder': 80, 'audio_decoder': 80, 'state': 20, 'video': 40, '
 _KIND_NAMES = {
     output_feed.KIND_CHANNEL: 'channel', output_feed.KIND_DYNAMIC: 'channel',
     output_feed.KIND_GROUP: 'merged', output_feed.KIND_DYNAMIC_GROUP: 'merged',
+    output_feed.KIND_LISTED: 'channel', output_feed.KIND_LISTED_GROUP: 'merged',
     output_feed.KIND_SPORTS: 'sports', output_feed.KIND_UP_NEXT: 'up_next',
     output_feed.KIND_PIP: 'pip',
 }
@@ -642,7 +643,7 @@ def logo_path(row) -> str:
         return f'{ROUTE_PREFIX}/logo/sports/{row.logo_file}'
     if row.kind in (output_feed.KIND_UP_NEXT, output_feed.KIND_SPORTS, output_feed.KIND_PIP):
         return output_feed.OWN_LOGO_PATH
-    if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP, *output_feed.DYNAMIC_KINDS):
+    if row.kind in output_feed.SINGLE_KINDS + output_feed.MERGED_KINDS:
         return f'{ROUTE_PREFIX}/logo/{row.logo_channel_id}' if row.logo_channel_id is not None else ''
     raise ValueError(f'unknown feed row kind {row.kind!r}')
 

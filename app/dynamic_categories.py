@@ -43,7 +43,7 @@ from .channel_collections import (REASON_LEFT_OUT, REASON_MERGED, REASON_NO_MATC
                                   refresh_now, serving_channels, unchecked_in_groups)
 from .database import (DYNAMIC_IN, DYNAMIC_SORTS, DYNAMIC_TRIGGER_CHECK, DYNAMIC_TRIGGER_EDIT,
                        DYNAMIC_CHANGE_LEFT, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, OUTPUT_CATEGORY_DYNAMIC,
-                       OUTPUT_SORT_NAME, TEST_STATUS_COMPLETED, Channel,
+                       OUTPUT_SORT_ADDED, OUTPUT_SORT_NAME, OUTPUT_SORT_SCORE, TEST_STATUS_COMPLETED, Channel,
                        ChannelCollection, OutputCategory, OutputDynamicCategory, OutputDynamicMember)
 from .db_utils import retry_on_locked
 from .output_arrangement import Refused
@@ -267,8 +267,9 @@ def add_item(item_id: int, category_id: int, login_id=None):
     move. Raises Refused for a login's own arrangement (a collection is the same for every
     login) and for a row a collection cannot hold."""
     from . import channel_collections, output_feed as of
-    from .database import OUTPUT_ITEM_FEED, OutputItem
+    from .database import OUTPUT_ITEM_ENTRY, OUTPUT_ITEM_FEED, OutputEntry, OutputItem
     from .output_arrangement import category_name
+    from .output_listings import lead_channel
     dest = db.session.get(OutputCategory, category_id)
     if dest is None or dest.origin != OUTPUT_CATEGORY_DYNAMIC:
         db.session.rollback()
@@ -284,16 +285,22 @@ def add_item(item_id: int, category_id: int, login_id=None):
         raise Refused(f'The channels of "{name}" come from a channel collection, which is the same '
                       'for every login. Arrange for Everyone to add a channel to it.')
     kind, row_id = of.decode_feed_id(item.item_id) if item.item_kind == OUTPUT_ITEM_FEED else (None, None)
+    entry = db.session.get(OutputEntry, item.item_id) if item.item_kind == OUTPUT_ITEM_ENTRY else None
+    if entry is not None and entry.provider_channel_id is not None:
+        kind, row_id = of.KIND_LISTED, entry.provider_channel_id
+    elif entry is not None and entry.group_id is not None:
+        kind, row_id = of.KIND_GROUP, entry.group_id
     owner = of_collection(dyn.collection_id)
     coll = db.session.get(ChannelCollection, dyn.collection_id)
     coll_name = (coll.name if coll is not None else '') or name
     home = db.session.get(OutputCategory, item.category_id)
     stays = category_name(home) if home is not None else ''
-    if kind == of.KIND_CHANNEL:
-        row = of.guide_row_of(row_id)
+    if kind in (of.KIND_CHANNEL, of.KIND_LISTED):
+        row = of.guide_row_of(row_id) if kind == of.KIND_CHANNEL else lead_channel(row_id)
         if row is None:
             db.session.rollback()
-            raise Refused('That channel is not in the TV Guide any more.', 404)
+            raise Refused('That channel is not in the TV Guide any more.' if kind == of.KIND_CHANNEL
+                          else 'No account carries that channel right now.', 404)
         channel_id = row.id
         db.session.rollback()
         done = channel_collections.add_channels(owner, [channel_id])
@@ -557,6 +564,49 @@ def group_verdicts(bar: Bar, group_ids) -> dict:
                                last_pass.get(ch.id) if ch is not None else None,
                                checks_on=ch is None or (gid, ch.id) not in off)
     return out
+
+
+# ── The order a player gets them in ────────────────────────────────────────────────────────
+
+def score_of(held) -> float:
+    """What the Health score sort reads: a channel's own score, a merged channel's best
+    channel's, None for one never scored. `held` is a Channel or a ChannelGroup whose
+    memberships are loaded."""
+    if isinstance(held, Channel):
+        return held.health_score
+    scores = [m.channel.health_score for m in held.memberships
+              if m.channel is not None and m.channel.health_score is not None]
+    return max(scores) if scores else None
+
+
+def in_order(held: list, dyn, name_of) -> list:
+    """`held`, a list of tuples that start with (member row, its Channel or ChannelGroup), in the
+    order `dyn`'s sort gives a player. The channel list and the category's page both ask this, so
+    the page shows the order a TV does (dev/docs/BUGS.md 2026-12-30). `name_of(tuple)` is the name
+    a player is sent. One with no key (never scored) goes last either way, and ties keep name
+    order. A stored sort it does not know is read as Name, with a WARNING."""
+    from .output_arrangement import name_key
+    sort = dyn.sort
+    if sort not in DYNAMIC_SORTS:
+        log.warning('IPTV output: the sort "%s" of dynamic category %d is not one ChannelBin '
+                    'knows, so its channels are in name order', sort, dyn.category_id)
+        sort = OUTPUT_SORT_NAME
+    if sort == OUTPUT_SORT_NAME:
+        def key_of(one):
+            return name_key(name_of(one))
+    elif sort == OUTPUT_SORT_ADDED:
+        def key_of(one):
+            return one[0].first_matched_at
+    elif sort == OUTPUT_SORT_SCORE:
+        def key_of(one):
+            return score_of(one[1])
+    else:
+        raise ValueError(f'unknown dynamic category sort {sort!r}')
+    by_name = sorted(held, key=lambda one: (name_key(name_of(one)), one[0].id))
+    have = [one for one in by_name if key_of(one) is not None]
+    none = [one for one in by_name if key_of(one) is None]
+    have.sort(key=key_of, reverse=dyn.sort_dir < 0)
+    return have + none
 
 
 # ── Serving ────────────────────────────────────────────────────────────────────────────────

@@ -58,6 +58,11 @@ FEED_ON = {'integrations': {'output_feed': {'enabled': True, 'reserve_seconds': 
 MOVIES = 'f.cat=Movies'
 
 
+def feed_cfg_now():
+    from app.config import load_config
+    return load_config()
+
+
 class _Case(unittest.TestCase):
     """One account with three channels in the provider's Movies category (Cinema, Action,
     Drama; none in the TV Guide) and one in News that is in the guide."""
@@ -341,6 +346,27 @@ class ServedTests(_Case):
         db.session.commit()
         dc.set_sort(cat_id, 'name', 1)
         self.assertEqual(self.names()[1:], ['Cinema', 'Drama', 'Zed Feature'])
+
+    def test_the_categorys_page_lists_them_in_the_order_a_player_gets(self):
+        """dev/docs/BUGS.md 2026-12-30: the page sorted by the provider's bare name, a player's
+        list by the name it is sent with leading marks skipped."""
+        from app import output_arrangement_view
+        from app.database import ProviderChannel
+        cat_id = self.make()
+        db.session.get(Channel, self.ids['Drama']).name = '| US | Aardvark'
+        named = db.session.get(ProviderChannel, self.pc('Action'))
+        named.name, named.named_by_lineup_id = 'Zed Feature', 1
+        for name, score in (('Cinema', 40), ('Action', 90)):
+            db.session.get(Channel, self.ids[name]).health_score = score
+        db.session.commit()
+        for sort, direction in (('name', 1), ('name', -1), (OUTPUT_SORT_SCORE, -1), (OUTPUT_SORT_ADDED, 1)):
+            dc.set_sort(cat_id, sort, direction)
+            db.session.remove()
+            with self.t.app.test_request_context():
+                page = output_arrangement_view.category_context(feed_cfg_now(), cat_id)
+            shown = [it['name'] for it in page['boot']['items']]
+            self.assertEqual(shown, [s['name'] for s in self.streams() if s['category_id'] == str(cat_id)],
+                             (sort, direction))
 
     def test_the_playlist_and_the_guide_carry_the_members_under_their_feed_ids(self):
         cat_id = self.make()

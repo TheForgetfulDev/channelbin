@@ -6873,6 +6873,45 @@ def _m225_restart_resume(conn, cur):
     conn.commit()
 
 
+def _m226_own_categories(conn, cur):
+    """The two tables behind a category of the owner's own on the IPTV output: what a person put in
+    one (output_entries), and one row per channel it lists, whose id is a feed id an IPTV player
+    caches, so both are AUTOINCREMENT (output_listings, DESIGN-collections.md D23, D24). Adds only:
+    no category, item or feed id there is changes, and nothing is backfilled, since no category
+    holds anything this way before this step. Re-runnable from the top: every statement is IF NOT
+    EXISTS."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS output_entries (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER NOT NULL REFERENCES output_categories (id),
+            provider_channel_id INTEGER,
+            group_id INTEGER,
+            collection_id INTEGER REFERENCES channel_collections (id),
+            added_at DATETIME NOT NULL,
+            CONSTRAINT uq_output_entry_provider_channel UNIQUE (category_id, provider_channel_id),
+            CONSTRAINT uq_output_entry_group UNIQUE (category_id, group_id),
+            CONSTRAINT uq_output_entry_collection UNIQUE (category_id, collection_id)
+        );
+        CREATE TABLE IF NOT EXISTS output_listings (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER NOT NULL REFERENCES output_categories (id),
+            provider_channel_id INTEGER,
+            group_id INTEGER,
+            entry_id INTEGER REFERENCES output_entries (id),
+            left_at DATETIME,
+            reason VARCHAR(255),
+            name VARCHAR(100),
+            off_at DATETIME,
+            created_at DATETIME NOT NULL,
+            CONSTRAINT uq_output_listing_provider_channel UNIQUE (category_id, provider_channel_id),
+            CONSTRAINT uq_output_listing_group UNIQUE (category_id, group_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_output_listings_provider_channel
+            ON output_listings (provider_channel_id);
+    """)
+    conn.commit()
+
+
 def _m206_guest_logins(conn, cur):
     """output_feed_logins.is_guest, off for every login there is, so an upgrade takes nothing from
     a TV already paired; guest_move and guest_move_keep, what a guest's TVs may do about a bad
@@ -7918,6 +7957,8 @@ SCHEMA_MIGRATIONS = [
           'live TV', _m224_login_can_rewind),
     (225, 'on_demand_test_jobs.run_state, check_line.not_before, and what an EPG source and a '
           'lineup need to be refreshed again after a restart', _m225_restart_resume),
+    (226, "output_entries and output_listings: what a person puts in a category of their own on the "
+          'IPTV output, and the feed id of each channel there', _m226_own_categories),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

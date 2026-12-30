@@ -5185,6 +5185,7 @@ OUTPUT_BUILTIN_CHANNELBIN = 'channelbin'
 OUTPUT_ITEM_FEED = 'feed'       # one feed row: item_id is its lineup key (output_feed.lineup_key)
 OUTPUT_ITEM_LEAGUE = 'league'   # a league's numbered sports channels: item_id is the league's id
 OUTPUT_ITEM_DYNAMIC = 'dynamic' # every channel of a dynamic category: item_id is the category's id
+OUTPUT_ITEM_ENTRY = 'entry'     # one thing put in a category of the owner's own: item_id is its OutputEntry's id
 #: How a list on the output is ordered (DESIGN-output-feed.md 16.10, dev/changelog/1866): the
 #: categories (OutputArrangementState.category_sort) and a category's channels
 #: (OutputCategory.item_sort). Manual is the stored positions.
@@ -5522,6 +5523,54 @@ OutputDynamicMember.channel_id = db.column_property(
     db.select(ProviderChannel.lead_channel_id)
     .where(ProviderChannel.id == OutputDynamicMember.provider_channel_id)
     .correlate_except(ProviderChannel).scalar_subquery())
+
+
+class OutputEntry(db.Model):
+    """One thing a person put in a category of their own on the IPTV output
+    (DESIGN-collections.md D23, app/output_listings.py, its only writer): a single channel (its
+    provider channel), a merged channel or a channel collection. Exactly one of the three is set.
+    It is a person's answer, so no refresh or sweep writes one; it is deleted by the person, or with
+    what it names or its category. Its place in the category is its output_items row's, of kind
+    `entry`."""
+    __tablename__ = 'output_entries'
+    __table_args__ = (db.UniqueConstraint('category_id', 'provider_channel_id', name='uq_output_entry_provider_channel'),
+                      db.UniqueConstraint('category_id', 'group_id', name='uq_output_entry_group'),
+                      db.UniqueConstraint('category_id', 'collection_id', name='uq_output_entry_collection'),
+                      {'sqlite_autoincrement': True})
+    id                  = db.Column(db.Integer, primary_key=True)
+    category_id         = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
+    provider_channel_id = db.Column(db.Integer)
+    group_id            = db.Column(db.Integer)
+    collection_id       = db.Column(db.Integer, db.ForeignKey('channel_collections.id'))
+    added_at            = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class OutputListing(db.Model):
+    """One channel or merged channel a category of the owner's own lists, or has listed
+    (DESIGN-collections.md D24, app/output_listings.py, its only writer). Its id, plus
+    output_feed.LISTED_FEED_BASE or LISTED_GROUP_FEED_BASE, is the feed id an IPTV player caches for
+    the channel in this category, so AUTOINCREMENT keeps it from ever naming another channel and the
+    row stays when the channel leaves. Exactly one of provider_channel_id and group_id is set."""
+    __tablename__ = 'output_listings'
+    __table_args__ = (db.UniqueConstraint('category_id', 'provider_channel_id',
+                                          name='uq_output_listing_provider_channel'),
+                      db.UniqueConstraint('category_id', 'group_id', name='uq_output_listing_group'),
+                      db.Index('ix_output_listings_provider_channel', 'provider_channel_id'),
+                      {'sqlite_autoincrement': True})
+    id                  = db.Column(db.Integer, primary_key=True)
+    category_id         = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
+    provider_channel_id = db.Column(db.Integer)
+    group_id            = db.Column(db.Integer)
+    # The entry that brings it, NULL once nothing does: whether the category lists it now.
+    # Worked out by output_listings.sync(), with when it left and why.
+    entry_id            = db.Column(db.Integer, db.ForeignKey('output_entries.id'))
+    left_at             = db.Column(db.DateTime)
+    reason              = db.Column(db.String(255))
+    # The owner's answers for this place alone: its name to an IPTV player (NULL sends the real
+    # one), and when it was turned off for players (NULL while it is on). sync() never writes them.
+    name                = db.Column(db.String(100))
+    off_at              = db.Column(db.DateTime)
+    created_at          = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class OutputCategoryChange(db.Model):

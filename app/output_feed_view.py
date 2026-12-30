@@ -94,7 +94,8 @@ MODE_LABELS = [(output_feed.MODE_PROXY, 'Proxy, everything through ChannelBin'),
 KIND_TEXT = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Merged channel',
              output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
              output_feed.KIND_PIP: 'Picture-in-picture channel', output_feed.KIND_DYNAMIC: 'Channel',
-             output_feed.KIND_DYNAMIC_GROUP: 'Merged channel'}
+             output_feed.KIND_DYNAMIC_GROUP: 'Merged channel', output_feed.KIND_LISTED: 'Channel',
+             output_feed.KIND_LISTED_GROUP: 'Merged channel'}
 _PLAY_CHIPS = {FEED_PLAY_ENDED: 'Ended', FEED_PLAY_REFUSED: 'Refused',
                FEED_PLAY_REDIRECTED: 'Tuned in', FEED_PLAY_PICTURE: 'Small picture'}
 
@@ -131,11 +132,15 @@ def page_logo(row, name: str = '') -> dict:
         return {'logo_url': url_for('sports.league_badge', name=row.logo_file), 'initials': initials(label)}
     if row.kind in (output_feed.KIND_UP_NEXT, output_feed.KIND_SPORTS, output_feed.KIND_PIP):
         return {'logo_url': _OWN_LOGO, 'initials': initials(label)}
-    if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP, *output_feed.DYNAMIC_KINDS):
+    if row.kind in output_feed.SINGLE_KINDS + output_feed.MERGED_KINDS:
         return {'logo_url': (url_for('channels.channel_logo', channel_id=row.logo_channel_id)
                              if row.logo_channel_id is not None else ''),
                 'initials': initials(label)}
     raise ValueError(f'Unknown feed row kind "{row.kind}"')
+#: Why a channel in a category of the owner's own has no switch outside that category's page.
+_LISTED_TIP = ('This place of it is in a category you made, and has its own switch on the category\'s page.')
+
+
 #: What the Logins card says about the public port (_public()), one per case, each drawn by its
 #: own branch in templates/iptv_output.html.
 PUBLIC_OPEN = 'open'
@@ -386,7 +391,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
         account = accounts.get(channel.account_id)
         return {'name': channel.name, 'url': channel_url(channel.id), 'account': account}
 
-    if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
+    if row.kind in output_feed.SINGLE_KINDS:
         view['url'] = channel_url(row.row.id)
         if row.kind == output_feed.KIND_DYNAMIC:
             # Its channel collection put it in its category: its On the output switch is the
@@ -394,6 +399,8 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
             view['switchable'] = False
             view['switch_tip'] = ("This channel comes from its category's channel collection. Turn it off "
                                   "on the category's page to keep it from IPTV players.")
+        elif row.kind == output_feed.KIND_LISTED:
+            view['switchable'], view['switch_tip'] = False, _LISTED_TIP
         # A plain channel is a provider channel: any account that carries it can play it.
         usable = sorted(a for a in row.accounts
                         if a not in blocked and (allowed is None or a in allowed))
@@ -415,7 +422,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
         else:
             # Its own account cannot play it, so another account that carries it would.
             view['plays'] = {'name': '', 'url': channel_url(row.row.id), 'account': accounts.get(usable[0])}
-    elif row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
+    elif row.kind in output_feed.MERGED_KINDS:
         view['url'] = url_for('channel_groups.group_detail', group_id=row.row.id)
         if row.kind == output_feed.KIND_DYNAMIC_GROUP:
             # In its category through its channel collection: its On the output switch is the
@@ -423,6 +430,8 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
             view['switchable'] = False
             view['switch_tip'] = ("This merged channel comes from its category's channel collection. Turn it off "
                                   "on the category's page to keep it from IPTV players.")
+        elif row.kind == output_feed.KIND_LISTED_GROUP:
+            view['switchable'], view['switch_tip'] = False, _LISTED_TIP
         if row.plays is not None:
             view['plays'] = plays_from(row.plays)
             # Counted in channels, as the group's own page counts them: a provider stream
@@ -511,11 +520,10 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
     # Preview (dev/changelog/1645): a provider's channel previews as itself; ChannelBin's own channels
     # play as a player gets them, a group whether or not it is on the output. A group or an Up next
     # channel that cannot play says why instead; a sports channel always has its waiting screen.
-    if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
+    if row.kind in output_feed.SINGLE_KINDS:
         view['preview'] = {'channel': row.row.id, 'feed': None, 'why': ''}
     else:
-        why = view['problem'] if row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP,
-                                              output_feed.KIND_UP_NEXT) else ''
+        why = view['problem'] if row.kind in (*output_feed.MERGED_KINDS, output_feed.KIND_UP_NEXT) else ''
         view['preview'] = {'channel': None, 'feed': row.feed_id, 'why': why}
     view['hay'] = ' '.join(x for x in (row.name, view['sent_as'], row.category,
                                         (view['plays'] or {}).get('name', '')) if x).lower()
@@ -726,7 +734,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 # The channel it plays from is named beside the row's own name when it is not the
                 # row itself (a group, a sports channel, a copy on another account).
                 'via': playing and s.channel_id is not None and not (
-                    row is not None and row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
+                    row is not None and row.kind in output_feed.SINGLE_KINDS
                     and row.row.id == s.channel_id),
                 # The provider connection it is on, which several plays may share, and whether it
                 # takes one of its own while it is on none yet (connection_groups()).
@@ -755,10 +763,9 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 view['pip'] = {'big': big.title, 'small': small.title}
             view['pip_live'] = _pip_live(s, accounts)
             view['combine_off'] = s.combine_off
-        elif row is not None and row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP,
-                                              *output_feed.DYNAMIC_KINDS):
+        elif row is not None and row.kind in output_feed.SINGLE_KINDS + output_feed.MERGED_KINDS:
             view['row_url'] = (url_for('channels.channel_detail', channel_id=row.row.id)
-                               if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
+                               if row.kind in output_feed.SINGLE_KINDS
                                else url_for('channel_groups.group_detail', group_id=row.row.id))
             hit = own if own is not None else programs.get(row.listings_provider_channel_id)
             if hit is not None:
@@ -1260,9 +1267,9 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
     for row in rows:
         if not row.on_output:
             continue
-        if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
+        if row.kind in output_feed.SINGLE_KINDS:
             on = set(row.accounts)      # every account that carries the channel can play it
-        elif row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
+        elif row.kind in output_feed.MERGED_KINDS:
             on = {m.channel.account_id for m in row.row.memberships if m.recording_enabled}
         elif row.kind == output_feed.KIND_SPORTS:
             on = set()      # a sports channel plays from whichever account lists the game then
@@ -1422,7 +1429,7 @@ def _whole_pick(row):
     category (output_feed.category_pick()). None for a row picked by its own feed id."""
     if _is_numbered(row):
         return output_feed.league_pick(row.row.league.id)
-    if row.kind in output_feed.DYNAMIC_KINDS:
+    if row.kind in output_feed.DYNAMIC_KINDS + output_feed.LISTED_KINDS:
         return output_feed.category_pick(row.dynamic_category)
     return None
 
@@ -1462,8 +1469,9 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
     choices, by_key, counts = [], {}, {}
     rows = output_feed.catalog(cfg, everything=True)
     searched = {}
+    own = {output_feed.category_pick(r.dynamic_category) for r in rows if r.kind in output_feed.LISTED_KINDS}
     for r in rows:
-        if r.kind in output_feed.DYNAMIC_KINDS:
+        if r.kind in output_feed.DYNAMIC_KINDS + output_feed.LISTED_KINDS:
             # A category a search fills is one choice (dev/changelog/1870): its pick stands for
             # every channel it holds now and any that join later.
             key = output_feed.category_pick(r.dynamic_category)
@@ -1509,7 +1517,8 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
         by_key[key]['league'] = f'{numbered_summary(total, listed)}. Picked as one, with any it adds later'
     for key, (total, listed) in searched.items():
         rest = f', {listed} listed now' if listed != total else ''
-        by_key[key]['league'] = (f"{counted(total, 'channel')} from its channel collection{rest}. Picked as one, "
+        source = 'you put in it' if key in own else 'from its channel collection'
+        by_key[key]['league'] = (f"{counted(total, 'channel')} {source}{rest}. Picked as one, "
                                  'with any that join later')
     if lineup is not None:
         mode, picks = output_feed.LINEUP_ONLY, lineup

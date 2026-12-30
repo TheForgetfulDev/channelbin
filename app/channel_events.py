@@ -417,8 +417,7 @@ def events_on(rows, cfg=None, accounts=None, now: Optional[datetime] = None) -> 
     asking login's own account list, which a sports channel's games are told from. A fixed number of
     queries however many channels there are."""
     now = now or datetime.utcnow()
-    singles = (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
-    merged = (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP)
+    singles, merged = output_feed.SINGLE_KINDS, output_feed.MERGED_KINDS
     own = (output_feed.KIND_UP_NEXT, output_feed.KIND_PIP)
     streams = _read({row.listings_provider_channel_id for row in rows
                      if row.kind in singles + merged and row.listings_provider_channel_id is not None}, now)
