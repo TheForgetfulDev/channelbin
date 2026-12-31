@@ -10,6 +10,7 @@ from app.concatenator import kill_active_joins
 from app.preview import kill_all_previews
 from app.output_feed import kill_all_viewers
 from app import public_listener
+from app.commercials import service as commercials
 from app.scheduler import release_pidfile, stop_taking_work
 
 app = create_app()
@@ -39,6 +40,8 @@ def _handle_shutdown(signum, frame):
     kill_active_joins()
     kill_all_previews()
     kill_all_viewers()
+    # After what it was checking has ended.
+    commercials.shutdown()
     # After the viewers, so the public port's own plays end with a reason rather than a cut.
     public_listener.stop()
     release_pidfile()

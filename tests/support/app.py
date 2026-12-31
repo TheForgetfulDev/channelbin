@@ -382,6 +382,8 @@ def reset_module_globals():
     this list from rotting the next time one is added.
     """
     import app.account_links as account_links
+    from app.commercials import service as commercials
+    commercials.shutdown()
     import app.event_channels as event_channels
     event_channels.forget_records()
     event_channels.set_answers({})

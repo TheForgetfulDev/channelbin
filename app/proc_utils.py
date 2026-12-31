@@ -671,6 +671,38 @@ def build_screen_play_cmd(cfg: dict, clip_path: str, resume_at: float = 0.0) -> 
 FILE_PLAYBACK_BURST_SECONDS = 10
 
 
+def build_ad_check_cmds(cfg: dict, path: str = None) -> tuple:
+    """The two ffmpeg commands app/commercials/worker.py reads a stream with: a live channel's
+    MPEG-TS on stdin, or the file `path`.
+
+    The first reads the whole stream: each keyframe as a small JPEG on stdout, the time of each on
+    the pipe `{times}`, and the sound as 16 kHz stereo on the pipe `{sound}`, both counted from the
+    stream's start. The worker puts its own pipes' numbers in. Only keyframes are decoded, which is
+    what makes a live channel cost under a tenth of a core. The JPEG's size and quality are what
+    the models were trained on (dev/tools/ad_bench.py), so changing either means training again.
+
+    The second decodes every frame of a short stretch of the file, `{frames}` at 30 a second from
+    `{start}`, tiny and gray, to find the exact join at the edge of a break. Its frames are counted
+    on the file's own clock: after a plain seek the first one out of a .ts, whose clock does not
+    start at 0, was 1.4 s from the place asked for (dev/changelog/2475)."""
+    ffmpeg = [resolve_ffmpeg_path(cfg['ffmpeg']['path']), '-hide_banner', '-nostdin', '-loglevel', 'error']
+    # Live, a jump in the timestamps is closed (build_pip_small_decoder_cmd() says why); a joined
+    # file's timeline is already the one its breaks are counted in.
+    source = ['-i', path] if path else ['-dts_delta_threshold', '1', '-f', 'mpegts', '-i', 'pipe:0']
+    decode = ffmpeg + ['-threads', '1', '-skip_frame', 'nokey'] + source + [
+        '-map', '0:v:0', '-vf',
+        'metadata=mode=add:key=keyframe:value=1,'
+        r"metadata=mode=print:key=keyframe:file='pipe\:{times}':direct=1,scale=384:216:flags=area",
+        '-fps_mode', 'passthrough', '-c:v', 'mjpeg', '-q:v', '5', '-flush_packets', '1', '-f', 'image2pipe', 'pipe:1',
+        '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-ac', '2', '-ar', '16000',
+        '-flush_packets', '1', '-f', 's16le', 'pipe:{sound}']
+    snap = ffmpeg + ['-threads', '2', '-ss', '{start}', '-copyts', '-start_at_zero'] + source + [
+        '-map', '0:v:0', '-vf', 'fps=30:start_time={start},scale=64:36:flags=area,format=gray',
+        '-frames:v', '{frames}',
+        '-f', 'rawvideo', 'pipe:1']
+    return decode, snap
+
+
 def build_file_playback_cmd(cfg: dict, path: str, out_dir: str, *, offset: float = 0.0,
                             segment_seconds: int = 2, list_size: int = 30,
                             transcode_audio: bool = False, follow: bool = False,
