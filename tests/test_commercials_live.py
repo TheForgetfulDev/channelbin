@@ -102,6 +102,14 @@ class LiveCase(PlayerCase):
         self.until(more)
         return s, conn, check
 
+    def finish(self, conn, check):
+        """The rest of the clip and the end of it. A clip that only stops leaves its last pictures in
+        ffmpeg, a different number of them each run (dev/changelog/2480)."""
+        self.push(conn, self.sent)
+        check._detector.end_of_stream()
+        self.until(lambda: check.over)
+        self.assertGreaterEqual(len(check._said), 44)
+
     def ffmpegs(self):
         import psutil
         worker = service._worker
@@ -186,10 +194,9 @@ class WhichTests(LiveCase):
 class RelayTests(LiveCase):
     def test_it_starts_from_what_is_held_and_every_play_is_sent_the_same_bytes(self):
         s, conn, check = self.checked()
-        self.push(conn, self.sent)
-        self.until(lambda: len(check._said) >= 20)
+        self.finish(conn, check)
         self.assertEqual(s.ring.size, len(self.stream) // 188 * 188)
-        self.assertNotIn(None, check._took)
+        self.assertNotIn(None, check._took[:-1], 'all but the last second, which the clip ends inside')
         self.assertAlmostEqual(check._gaps[0], 2.0, delta=0.05)
         self.assertGreater(len(check._clock), 2)
 
@@ -200,15 +207,15 @@ class RelayTests(LiveCase):
         half = len(self.stream) // 188 // 2 * 188
         self.stream = self.stream[:half] + shift_timestamps(self.stream[half:len(self.stream) // 188 * 188], 5.0)
         _s, conn, check = self.checked()
-        self.push(conn, self.sent)
-        self.until(lambda: len(check._said) >= 26)
+        self.finish(conn, check)
         (_after, length), = check._jumps
         self.assertAlmostEqual(length, 5.0, delta=0.3)
         # Within what the clip's chunks hold, over a second each.
         self.assertAlmostEqual(check._newest_at - check._starts_at, 50.0, delta=1.5)
         self.assertAlmostEqual(check._second_of(check._newest_at), 45.0, delta=1.5)
         self.assertAlmostEqual(check._second_of(check._newest_at - 40), 10.0, delta=1.5)
-        self.assertLess(check._keyframe, 45.0, 'which is how the detector counts it')
+        self.assertAlmostEqual(check._keyframe, 44.0, delta=0.5, msg='which is how the detector counts it')
+        self.assertLess(max(check._gaps), 3.0, 'its ffmpeg closed the jump')
         self.assertEqual(len(json.loads(check.row()['measures'])['jumps']), 1)
 
     def test_a_connection_holding_more_than_may_wait_gives_the_newest_of_it(self):
