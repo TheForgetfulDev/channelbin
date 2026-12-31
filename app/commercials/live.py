@@ -17,6 +17,7 @@ passes them to the detector's process and writes down each answer and when it ca
 """
 import json
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -64,6 +65,9 @@ LOAD_KEYS = ('t', 'cpu_seconds', 'memory_mb', 'checks')
 WHY_SPORTS_CHANNEL = 'a sports channel\'s game'
 WHY_GAME = 'a game'
 WHY_CATEGORY = 'the guide says sports'
+#: Some guides give no category and end the description with it instead: "... (sports) - 2026-12-30".
+#: Alone it is a game; the shows about games there say "Sports talk" or the sport's name.
+SPORTS_AT_THE_END = re.compile(r'\(sports\)(?: - \d{4}-\d\d-\d\d)?\s*$', re.IGNORECASE)
 
 
 class Showing(NamedTuple):
@@ -254,14 +258,16 @@ def showing_on(channel_id: int, event_id: Optional[int], now: datetime) -> Showi
     from ..sports_feed import event_window
     from ..sports_match import strong_on_streams
     stream = db.session.query(Channel.provider_channel_id).filter(Channel.id == channel_id).scalar()
-    title = category = ''
+    title = category = description = ''
     start = stop = None
     if stream is not None:
-        listed = (db.session.query(EPGEntry.title, EPGEntry.category, EPGEntry.start_time, EPGEntry.stop_time)
+        listed = (db.session.query(EPGEntry.title, EPGEntry.category, EPGEntry.start_time, EPGEntry.stop_time,
+                                   EPGEntry.description)
                   .filter(EPGEntry.provider_channel_id == stream, EPGEntry.start_time <= now, EPGEntry.stop_time > now)
                   .order_by(EPGEntry.start_time.desc()).first())
         if listed is not None:
             title, category, start, stop = listed[0] or '', listed[1] or '', listed[2], listed[3]
+            description = listed[4] or ''
     why = WHY_SPORTS_CHANNEL if event_id is not None else ''
     if event_id is None and stream is not None:
         for _stream, kind, _airing, listed_at, event, _league in strong_on_streams([stream], now):
@@ -271,7 +277,7 @@ def showing_on(channel_id: int, event_id: Optional[int], now: datetime) -> Showi
             if on and (kind != SPORTS_MATCH_KIND_GUIDE or start is not None):
                 why, event_id = WHY_GAME, event.id
                 break
-    if not why and 'sport' in category.lower():
+    if not why and ('sport' in category.lower() or SPORTS_AT_THE_END.search(description)):
         why = WHY_CATEGORY
     if not title and event_id is not None:
         event = db.session.get(SportsEvent, event_id)

@@ -154,6 +154,16 @@ class WhichTests(LiveCase):
         self.assertEqual(live.showing_on(self.alpha.id, None, now).why, live.WHY_CATEGORY)
         self.assertEqual(live.showing_on(self.alpha.id, None, now + timedelta(hours=2)), live.Showing())
 
+    def test_a_guide_with_no_category_says_it_at_the_end_of_the_description(self):
+        now = self.listing(category=None)
+        for description, want in (('Miami faces Utah. (sports) - 2026-12-30', live.WHY_CATEGORY),
+                                  ('Miami faces Utah. (Sports)', live.WHY_CATEGORY),
+                                  ('The week in games. (Sports talk) - 2026-12-30', ''),
+                                  ('Before the game. (Football) - 2026-12-30', ''),
+                                  ('A bar (sports) owner is found dead. (Crime drama) - 2004-02-01', ''), (None, '')):
+            EPGEntry.query.update({'description': description})
+            self.assertEqual(live.showing_on(self.alpha.id, None, now).why, want, description)
+
     def test_a_matched_game_counts_while_its_listing_is_on(self):
         from app.database import SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE
         now = self.listing(category='')
