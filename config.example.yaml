@@ -330,6 +330,9 @@ integrations:
                             # 335 MB for each channel being watched, at 8.5 Mbps
     rewind_dir: ''          # where it is kept; '' = the system temp dir. A memory-mounted folder keeps
                             # it in memory (in Docker, /dev/shm is 64 MB unless --shm-size says more)
+    find_commercials: false # true = look for commercials on the sports a ChannelBin TV is watching and
+                            # keep what was found for 30 days; nothing is muted yet. Turning it on in
+                            # ChannelBin downloads an 89 MB image model
 
   # The player API: what a ChannelBin TV app talks to. It plays through the IPTV output, so it
   # answers only while that is on too. TVs are paired on the IPTV Output page and kept in the

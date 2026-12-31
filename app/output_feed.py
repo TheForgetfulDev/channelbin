@@ -128,6 +128,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from . import capture_readers
 from . import rewind
+from .commercials import live as commercials_live
 from . import connection_limits as connlim
 from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, GUEST_MOVE_SET
@@ -3983,6 +3984,10 @@ class _FanRing(Ring):
         # behind live is sent from it by a follower of its own (`RelaySession._behind`) and is
         # handed nothing here.
         self.stretch: Optional[rewind.Stretch] = None
+        # The commercial detector's look at the source appending now (app/commercials/live.py),
+        # None while nothing asked for one. One that ended by itself stays, so its keeper sees
+        # that this source had its turn.
+        self.check: Optional[commercials_live.LiveCheck] = None
 
     def _append_locked(self, data: bytes, now: float, at: Optional[float]) -> None:
         if data is SOURCE_MARK:
@@ -3991,6 +3996,7 @@ class _FanRing(Ring):
             self.window.mark()
             if self.stretch is not None:
                 self.stretch.mark()
+            self._end_check_locked(commercials_live.ENDED_SOURCE)
             return
         if self._carry:
             data = self._carry + data
@@ -4029,6 +4035,8 @@ class _FanRing(Ring):
         self.window.append(data, now, at, points)
         if self.stretch is not None:
             self.stretch.append(data, now, at, points)
+        if self.check is not None:
+            self.check.append(data, now, at)
         self._taken = (self.source, at)
         if self._paused:
             return
@@ -4067,6 +4075,7 @@ class _FanRing(Ring):
             for viewer, _shift in self._viewers:
                 self._unfollow_locked(viewer)
             self._end_stretch_locked()
+            self._end_check_locked(commercials_live.ENDED_CHANNEL)
         return super().clear()
 
     def join(self, viewer: 'RelaySession', resume_at: float) -> float:
@@ -4094,6 +4103,40 @@ class _FanRing(Ring):
             self._viewers.append((viewer, shift))
             self._keep_for_locked(viewer)
             return shift
+
+    # ── Finding commercials (app/commercials/live.py) ──────────────────────────────────────
+
+    def _tv_on_it_locked(self) -> bool:
+        return any(v.device_id is not None for v, _shift in self._viewers)
+
+    def _end_check_locked(self, why: str) -> None:
+        check, self.check = self.check, None
+        if check is not None:
+            check.close(why)
+
+    def start_check(self, check: 'commercials_live.LiveCheck', source: int) -> bool:
+        """Give `check` what is held of the source playing now, then every chunk after. False, with
+        nothing given, when source number `source` is no longer the one playing, it has a check
+        already, or no ChannelBin TV is on the connection any more."""
+        with self._cv:
+            if self.source != source or self.check is not None or not self._tv_on_it_locked():
+                return False
+            held, starts_at = self.window.joiner_chunks(float('inf'))
+            # Never so much that the check has fallen behind before it began: a big buffer setting
+            # holds more than may wait for the detector.
+            size, held = sum(len(data) for _arrived, data, _at in held), deque(held)
+            while size > commercials_live.START_MAX_BYTES:
+                _arrived, data, starts_at = held.popleft()
+                size -= len(data)
+            check.begin(starts_at)
+            for arrived, data, at in held:
+                check.append(data, arrived, at)
+            self.check = check
+            return True
+
+    def end_check(self, why: str) -> None:
+        with self._cv:
+            self._end_check_locked(why)
 
     # ── Pause and rewind (dev/docs/DESIGN-own-player.md 16) ────────────────────────────────
 
@@ -4252,6 +4295,8 @@ class _FanRing(Ring):
             self._unfollow_locked(viewer, REWIND_SWITCHED)
             self._viewers = [(v, shift) for v, shift in self._viewers if v is not viewer]
             self._end_unused_stretch_locked()
+            if not self._tv_on_it_locked():
+                self._end_check_locked(commercials_live.ENDED_LEFT)
             return len(self._viewers)
 
     def viewers(self) -> list:
@@ -4269,6 +4314,7 @@ class _FanRing(Ring):
             for viewer in gone:
                 self._unfollow_locked(viewer, REWIND_SWITCHED)
             self._end_stretch_locked()
+            self._end_check_locked(commercials_live.ENDED_CHANNEL)
             return gone
 
 
@@ -5155,6 +5201,50 @@ def rewind_refresh(cfg=None) -> None:
                 viewer.rewind_turns += 1
 
 
+# ── Finding commercials on what a ChannelBin TV watches (app/commercials/live.py) ───────────
+
+class WatchedSource(NamedTuple):
+    """One shared connection a ChannelBin TV is on, as commercials_live asks about it."""
+    fan: '_FanRing'
+    source: int                     # which of the connection's sources is playing (Ring.source)
+    channel_id: int
+    channel_name: str
+    account_id: int
+    event_id: Optional[int]         # the game a sports channel's play is on
+    recording_id: Optional[int]     # the recording whose file it reads, None for a provider's stream
+    check: Optional['commercials_live.LiveCheck']
+
+
+def tv_sources() -> list:
+    """A WatchedSource for each shared connection a ChannelBin TV is on and that has sent something.
+    A picture-in-picture channel's pictures are never among them: no play is on theirs."""
+    out = []
+    with _lock:
+        for conn in _connections.values():
+            fan = conn.fan
+            if fan is None or not conn.live or conn._finishing:
+                continue
+            with fan._cv:
+                tvs = [v for v, _shift in fan._viewers if v.device_id is not None]
+                if tvs and fan.total_in:
+                    out.append(WatchedSource(
+                        fan, fan.source, conn.channel_id, conn.channel_name, conn.account_id,
+                        next((v.event_id for v in tvs if v.event_id is not None), None),
+                        conn.ride.recording_id if conn.ride is not None else None, fan.check))
+    return out
+
+
+def _tend_commercials() -> None:
+    """The reaper's turn: have the keeper look when a ChannelBin TV is watching and the switch is on."""
+    if not commercials_live.switched_on():
+        return
+    with _lock:
+        app = next((v.app for conn in _connections.values() if conn.fan is not None and conn.live
+                    for v in conn.fan.viewers() if v.device_id is not None), None)
+    if app is not None:
+        commercials_live.ensure_keeper(app)
+
+
 def stop_device(device_id: int, reason: str = REASON_STOPPED, detail: str = '') -> int:
     """End every live play of one paired TV: it was removed, or the player API was turned off."""
     return sum(1 for s in device_plays(device_id) if s.live and _finish(s, reason, detail))
@@ -5229,6 +5319,11 @@ def note_player_reading(session: RelaySession, reading: dict) -> None:
     now = time.monotonic()
     with _lock:
         session.player_readings.append((now, reading))
+        fan = _rewind_fan_locked(session)
+        check = fan.check if fan is not None else None
+        if check is not None:
+            check.note_picture(session.device_id, _picture_at_locked(session, fan, reading.get('position_seconds')),
+                               reading.get('buffered_seconds'), session.paused, now)
         leg = session._leg
         if leg is None:
             return
@@ -11899,6 +11994,10 @@ def _reap_turn() -> None:
             _give_way_to_recordings()
         except Exception:                           # noqa: BLE001 - the turn must outlive one part's failure
             log.exception('IPTV output: making room for a login\'s own recording failed')
+    try:
+        _tend_commercials()
+    except Exception:                               # noqa: BLE001 - the turn must outlive one part's failure
+        log.exception('IPTV output: looking for channels to check for commercials failed')
     if _samples:
         try:
             _tend_samples(folder=True)

@@ -242,7 +242,7 @@ class FanTests(_Folder):
         return now + ((stop - start) // size) * step
 
     def viewer(self, fan, on=True):
-        v = SimpleNamespace(ring=feed.Ring(64 * 1024 * 1024, 0.0), clock=OutputClock(), _shifts={},
+        v = SimpleNamespace(device_id=1, ring=feed.Ring(64 * 1024 * 1024, 0.0), clock=OutputClock(), _shifts={},
                             _behind=None, paused=False, conn=None, rewind_note='', rewind_detail='', rewind_turns=0, rewind_on=on, rewind_root=self.root,
                             rewind_keep=600.0, channel_name='Alpha', live=True, _finishing=False)
         v.clock.new_source(fan)

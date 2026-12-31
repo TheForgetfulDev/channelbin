@@ -801,6 +801,9 @@
       {{ field_text('integrations.output_feed.rewind_dir', 'ChannelBin TV: folder pause and rewind is kept in',
          'Empty uses the system\'s temporary folder. Point it at a memory-mounted folder to keep it in memory and off the disk. In Docker, /dev/shm holds 64 MB unless the container is started with a bigger --shm-size. The IPTV Output page shows how much room the folder has.',
          feedcfg.get('rewind_dir', ''), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.rewind'], placeholder='The system\'s temporary folder', also=also_feed) }}
+      {{ field_bool('integrations.output_feed.find_commercials', 'ChannelBin TV: look for commercials (beta)',
+         'While a ChannelBin TV watches a sport, ChannelBin works out which seconds are commercials and keeps what it found for 30 days. Nothing is muted yet: this is a test of how well it does on live channels. It takes about a tenth of a processor core for each channel and 300 MB of memory while it runs. Turning it on downloads an 89 MB image model from ChannelBin\'s page on GitHub, once. The IPTV Output page says what it is checking. Every mode.',
+         feedcfg.get('find_commercials', false) is sameas true, tier='advanced', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
       {{ field_number('integrations.output_feed.idle_seconds', 'Cut when the player reads nothing for (seconds)',
          'Proxy and mixed modes. An IPTV player that has read nothing for this long is treated as gone and its stream ended, so a device switched off at the wall does not hold a provider connection.',
          feedcfg.get('idle_seconds', 30), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect'], also=also_feed) }}
