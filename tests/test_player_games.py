@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 import app.output_feed as feed
-from app import db, player_games, player_recordings, sports_feed, sports_up_next as un
+from app import db, player_api, player_games, player_recordings, sports_feed, sports_up_next as un
 from app.database import (REC_STATUS_SCHEDULED, OutputFeedLogin, Recording, SportsEvent, SportsFollow, SportsLeague,
                           SportsTeam)
 from tests.support.player_api import PlayerCase
@@ -109,6 +109,23 @@ class ComingTests(_Case):
         everything = feed.feed_id_for_up_next(un.set_up_next(un.EVERYTHING, True))
         feed.forget_answers()
         self.assertEqual([g['league'] for g in self.coming(everything)], ['NHL', 'AHL'])
+
+    def test_the_guide_of_an_up_next_channel_is_cut_to_the_hours_asked_for(self):
+        """ChannelBin's own channels are worked out once for the whole guide and cut per ask
+        (dev/changelog/2478)."""
+        self.game(3)
+        ask = {}
+        for hours in (6, 12):
+            ask[hours] = self.api(f'/guide?feeds={self.fid}&from={player_api.utc_text(self.now)}'
+                                  f'&to={player_api.utc_text(self.now + timedelta(hours=hours))}'
+                                  ).get_json()['programs'][str(self.fid)]
+        every = [player_api.program_view(p) for p in feed.guide_programs(
+            [r for r in feed.catalog() if r.feed_id == self.fid])]
+        for hours, got in ask.items():
+            end = player_api.utc_text(self.now + timedelta(hours=hours))
+            self.assertTrue(got)
+            self.assertEqual([p['start'] for p in got][1:], [p['start'] for p in every if p['start'] < end][1:], hours)
+        self.assertLess(len(ask[6]), len(ask[12]))
 
     def test_only_the_up_next_channels_this_login_has(self):
         self.game(3)

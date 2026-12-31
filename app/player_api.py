@@ -790,26 +790,70 @@ def guide_version() -> str:
 GUIDE_MAX_FEEDS = 200
 
 
+@dataclass(frozen=True)
+class _GuideRow:
+    """What output_feed.guide_programs() reads of an ordinary channel's feed row, and nothing of
+    the database's: a kept answer outlives the request that built it."""
+    feed_id: int
+    kind: str
+    listings_provider_channel_id: Optional[int]
+
+
+def _guide_rows_built(cfg, login) -> tuple:
+    """({feed id: _GuideRow} for the login's ordinary channels, the feed ids of ChannelBin's own)."""
+    listed, own = {}, set()
+    for row in output_feed.catalog(cfg, login=login):
+        if row.kind in output_feed.OWN_GUIDE_KINDS:
+            own.add(row.feed_id)
+        else:
+            listed[row.feed_id] = _GuideRow(row.feed_id, row.kind, row.listings_provider_channel_id)
+    return listed, frozenset(own)
+
+
+def _own_programs_built(cfg, login) -> dict:
+    """{feed id: [GuideProgram]} of ChannelBin's own channels over the whole guide the output sends."""
+    rows = [row for row in output_feed.catalog(cfg, login=login) if row.kind in output_feed.OWN_GUIDE_KINDS]
+    programs: dict = {}
+    for program in output_feed.guide_programs(rows, cfg, datetime.utcnow(), login.accounts):
+        programs.setdefault(program.feed_id, []).append(program)
+    return programs
+
+
 def guide_answer(cfg, login, feed_ids, start: datetime, end: datetime, whole: bool = False) -> dict:
     """The programs of `feed_ids` that overlap start..end, for the channels among them that are
     the login's: {'programs': {feed id as text: [program]}}, each with the owner's tags it carries
     (accounts.tags_matching(), as the TV Guide's dots do) for a login told whole reasons: a tag's
-    name is the owner's own. One listings query and the tags'."""
+    name is the owner's own.
+
+    A TV asks for its guide in many small pieces at once, so the two costly parts, the channel
+    list and the programs of ChannelBin's own channels, are kept for a minute and built once for
+    every piece that arrives together (output_feed.kept_answer). Built per piece, sixteen asks
+    took all 16 database connections and held up every page (dev/changelog/2478). What is left per
+    piece is one listings query, over the channels it names, and the tags'."""
     from sqlalchemy.orm import selectinload
     from .accounts import tags_matching
     from .database import Tag
     tags = Tag.query.options(selectinload(Tag.patterns)).all() if whole else []
+    # The guide's version is in the key, so the ask a finished import brings is answered from it.
+    version = guide_version()
+    key = output_feed.login_key(login) + (version,)
+    listed, own = output_feed.kept_answer(('player-guide-rows',) + key, lambda: _guide_rows_built(cfg, login))
     wanted = set(feed_ids)
-    rows = [row for row in output_feed.catalog(cfg, login=login) if row.feed_id in wanted]
-    programs: dict = {str(row.feed_id): [] for row in rows}
-    for program in output_feed.guide_programs(rows, cfg, datetime.utcnow(), login.accounts,
-                                              window=(start, end)):
-        found = tags_matching(tags, program.title, program.sub_title, program.description)
+    programs: dict = {str(f): [] for f in wanted if f in listed or f in own}
+    found = list(output_feed.guide_programs([listed[f] for f in wanted if f in listed], cfg, datetime.utcnow(),
+                                            login.accounts, window=(start, end)))
+    if wanted & own:
+        ours = output_feed.kept_answer(('player-own-guide',) + key, lambda: _own_programs_built(cfg, login))
+        # What is over by now is left out, as guide_programs() leaves it out of the listings.
+        first = max(start, datetime.utcnow())
+        found += [p for f in wanted & own for p in ours.get(f, ()) if p.stop > first and p.start < end]
+    for program in found:
+        tagged = tags_matching(tags, program.title, program.sub_title, program.description)
         programs[str(program.feed_id)].append(
-            {**program_view(program), 'tags': [{'name': t['name'], 'color': t['color']} for t in found]})
-    for listed in programs.values():
-        listed.sort(key=lambda p: p['start'])
-    return {'version': guide_version(), 'programs': programs}
+            {**program_view(program), 'tags': [{'name': t['name'], 'color': t['color']} for t in tagged]})
+    for each in programs.values():
+        each.sort(key=lambda p: p['start'])
+    return {'version': version, 'programs': programs}
 
 
 # ── Readings ───────────────────────────────────────────────────────────────────────────────

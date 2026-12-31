@@ -2,6 +2,7 @@
 ChannelBin TV app talks to. Pairing, the token gate, the channel list and guide, a play tied to
 its TV, the event stream's look at a TV's plays, readings, and what removing a TV lets go of."""
 import json
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta
@@ -314,6 +315,58 @@ class CatalogTests(PlayerCase):
                       '?feeds=1&from=0001-01-01T00:00:00%2B05:00&to=2026-01-01T00:00:00Z',
                       '?feeds=1&from=2026-01-01T00:00:00Z&to=9999-12-31T23:59:59-05:00'):
             self.assertEqual(self.api('/guide' + query).status_code, 400, query)
+
+    def _count_catalogs(self):
+        """Counts the channel lists built from here on, each held up a moment so that asks sent
+        together really overlap. The channels are given their places first, as any write does: a
+        list holding one with none is never kept."""
+        from app.output_arrangement import reconcile
+        reconcile()
+        db.session.commit()
+        feed.forget_answers()
+        built, real = [], feed.catalog
+
+        def counted(*args, **kwargs):
+            built.append(1)
+            time.sleep(0.2)
+            return real(*args, **kwargs)
+        patcher = mock.patch.object(feed, 'catalog', counted)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return built
+
+    def test_the_pieces_a_tv_asks_for_at_once_share_one_channel_list(self):
+        """A TV asks for its guide in many small pieces together. Each building the whole channel
+        list took every database connection on prod (dev/changelog/2478)."""
+        now = datetime.utcnow().replace(microsecond=0)
+        self._listing(self.alpha, 'In the window', now + timedelta(hours=1))
+        db.session.commit()
+        fid = feed.feed_id_of(self.alpha)
+        path = (f'{V1}/guide?feeds={fid}&from={player_api.utc_text(now)}'
+                f'&to={player_api.utc_text(now + timedelta(hours=4))}')
+        built, got = self._count_catalogs(), []
+
+        def ask():
+            got.append(self.t.app.test_client().get(path, headers=self.auth()).get_json())
+        threads = [threading.Thread(target=ask) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual([[p['title'] for p in one['programs'][str(fid)]] for one in got],
+                         [['In the window']] * 6)
+        self.assertEqual(len(built), 1)
+
+    def test_a_guide_import_brings_a_new_channel_list(self):
+        """The TV asks again the moment it hears of an import, and then not for a quarter of an hour."""
+        now = datetime.utcnow().replace(microsecond=0)
+        path = (f'/guide?feeds={feed.feed_id_of(self.alpha)}&from={player_api.utc_text(now)}'
+                f'&to={player_api.utc_text(now + timedelta(hours=4))}')
+        built = self._count_catalogs()
+        for version in ('one', 'one', 'two'):
+            with mock.patch.object(player_api, 'guide_version', lambda version=version: version):
+                self.assertEqual(self.api(path).get_json()['version'], version)
+        self.assertEqual(len(built), 2)
 
     def test_xmltv_and_the_guide_are_written_from_one_answer(self):
         now = datetime.utcnow().replace(microsecond=0)
