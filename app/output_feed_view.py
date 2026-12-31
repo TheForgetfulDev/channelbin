@@ -996,6 +996,12 @@ def rewind_card(fcfg: dict) -> dict:
     return {'on': on, 'minutes': minutes, 'dir': root, 'size': size + '.', 'room': room}
 
 
+def commercials_card(fcfg: dict) -> dict:
+    """The switch for finding commercials on the Settings tab, and what it is doing now."""
+    from .commercials import live
+    return {'on': fcfg.get('find_commercials') is True, 'status': live.status_words()}
+
+
 def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dict:
     """One page of Recent plays and the chips' counts: two queries, and one more for the stretches
     of every line shown (dev/changelog/2017). A line that names the channel it played links it and
@@ -1803,6 +1809,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'sports_logos': output_feed.sports_logos_on(fcfg),
         'up_next_results': fcfg.get('up_next_results') is True,
         'rewind': rewind_card(fcfg),
+        'commercials': commercials_card(fcfg),
         'modes': MODE_LABELS,
         'mode_help': (MODE_HELP[mode] + (LOGIN_MODE_NOTE if output_feed.redirects_some(fcfg) else '')
                       + (PUBLIC_MODE_NOTE if public_relays else '')),

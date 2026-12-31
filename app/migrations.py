@@ -7013,6 +7013,36 @@ def _m205_recordings_from_a_tv(conn, cur):
     conn.commit()
 
 
+def _m230_commercial_checks(conn, cur):
+    """commercial_checks: what the commercial detector said of each second of a channel a ChannelBin
+    TV was watching (dev/changelog/2476). Starts empty. CREATE ... IF NOT EXISTS, so the step
+    re-runs from the top."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS commercial_checks (
+            id INTEGER NOT NULL PRIMARY KEY,
+            channel_id INTEGER,
+            channel_name VARCHAR(255) NOT NULL DEFAULT '',
+            account_id INTEGER,
+            recording_id INTEGER,
+            why VARCHAR(60) NOT NULL DEFAULT '',
+            started_at DATETIME NOT NULL,
+            saved_at DATETIME NOT NULL,
+            ended_at DATETIME,
+            ended_why TEXT,
+            detector VARCHAR(60),
+            seconds INTEGER NOT NULL DEFAULT 0,
+            ad_seconds INTEGER NOT NULL DEFAULT 0,
+            keyframe_seconds FLOAT,
+            keyframe_longest FLOAT,
+            programs TEXT NOT NULL DEFAULT '[]',
+            answers TEXT NOT NULL,
+            measures TEXT NOT NULL
+        )""")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_commercial_checks_started ON commercial_checks (started_at)')
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_commercial_checks_channel ON commercial_checks (channel_id)')
+    conn.commit()
+
+
 def _m203_epg_channel_offsets(conn, cur):
     """epg_channel_offsets: how far a person moved one source's listings for one channel
     (dev/changelog/2289). Starts empty."""
@@ -8025,6 +8055,8 @@ SCHEMA_MIGRATIONS = [
           'a play', _m228_player_stretch_readings),
     (229, "channel_hide_rules: the default rule that hides a lineup's repeated headings",
      _m229_lineup_heading_rule),
+    (230, 'commercial_checks: what the commercial detector said of the channels ChannelBin TVs watched',
+     _m230_commercial_checks),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

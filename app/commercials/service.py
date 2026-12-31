@@ -33,9 +33,10 @@ MODELS = os.path.join(_HERE, 'detector.npz')
 #: What is run. By path, so the app is not imported into it; the tests put a stand-in here.
 WORKER = [sys.executable, os.path.join(_HERE, 'worker.py')]
 
-#: How much of a live stream may wait to be checked before the check is given up: half a minute of
-#: an 8.5 Mbps channel. Memory, so bounded.
-PENDING_MAX_BYTES = 32 * 1024 * 1024
+#: How much of a live stream may wait to be checked before the check is given up. A provider opens with
+#: up to half a minute of the channel at once, 40 MB of a sharp one, while the process may still be
+#: loading its model. Memory, so bounded.
+PENDING_MAX_BYTES = 96 * 1024 * 1024
 #: How long the process gets to end by itself at shutdown.
 STOP_SECONDS = 3.0
 
@@ -139,6 +140,28 @@ def _hand_over(ask: dict, leaving: Optional[_Worker] = None) -> tuple:
         return _worker.hand_over(ask), _worker
 
 
+def process_use() -> Optional[tuple]:
+    """(seconds of CPU, bytes of memory) the running process and its ffmpegs have used, None when there
+    is none. The seconds only go up while one process runs, the ffmpegs of ended checks included."""
+    import psutil
+    worker = _worker
+    if worker is None:
+        return None
+    try:
+        proc = psutil.Process(worker.proc.pid)
+        spent = proc.cpu_times()
+        cpu, memory = sum(spent[:4]), proc.memory_info().rss
+        for child in proc.children():
+            try:
+                cpu += sum(child.cpu_times()[:2])
+                memory += child.memory_info().rss
+            except psutil.Error:
+                pass  # that check just ended
+        return cpu, memory
+    except psutil.Error:
+        return None
+
+
 def shutdown():
     """End the process and every check with it. ChannelBin's own exit would too; this is orderly."""
     global _worker
@@ -151,7 +174,8 @@ def shutdown():
 class AdCheck:
     """One stream or file being checked. Its callbacks run on a thread of its own."""
 
-    def __init__(self, label: str, ask: dict, on_answer=None, on_progress=None, on_end=None):
+    def __init__(self, label: str, ask: dict, on_answer=None, on_progress=None, on_end=None,
+                 on_picture=None):
         self.label = label
         #: Names the models that answered, once it has begun.
         self.version: Optional[str] = None
@@ -162,6 +186,7 @@ class AdCheck:
         self.over = threading.Event()
         self._ask, self._live = ask, ask['kind'] == 'live'
         self._on_answer, self._on_progress, self._on_end = on_answer, on_progress, on_end
+        self._on_picture = on_picture
         self._cond = threading.Condition()
         self._pending, self._pending_bytes = deque(), 0
         self._no_more = False           # the stream has ended
@@ -257,6 +282,8 @@ class AdCheck:
                     said = json.loads(line)
                     if 'second' in said:
                         self._tell(self._on_answer, said['second'], said['is'], said['share'])
+                    elif 'picture' in said:
+                        self._tell(self._on_picture, said['picture'])
                     elif 'progress' in said:
                         self._tell(self._on_progress, said['progress'])
                     elif 'done' in said:
@@ -312,13 +339,16 @@ class AdCheck:
                 return      # its reader says why
 
 
-def open_live(cfg: dict, label: str, on_answer: Callable, on_end: Optional[Callable] = None) -> AdCheck:
+def open_live(cfg: dict, label: str, on_answer: Callable, on_end: Optional[Callable] = None,
+              on_picture: Optional[Callable] = None) -> AdCheck:
     """Check a live stream: feed() it the channel's MPEG-TS from any point. `on_answer(second, state,
     share)` is called for each second, counted from the first byte given, about 12 seconds after it
-    came; `state` is SHOW, AD or AD_BESIDE_SHOW and `share` how likely each of the three is. A new
+    came; `state` is SHOW, AD or AD_BESIDE_SHOW and `share` how likely each of the three is.
+    `on_picture(seconds)` is called with the time of each keyframe, the only pictures it reads. A new
     source needs a new check: nothing learned about one channel fits another."""
     decode, snap = proc_utils.build_ad_check_cmds(cfg)
-    return AdCheck(label, {'kind': 'live', 'decode': decode, 'snap': snap}, on_answer=on_answer, on_end=on_end)
+    return AdCheck(label, {'kind': 'live', 'decode': decode, 'snap': snap}, on_answer=on_answer, on_end=on_end,
+                   on_picture=on_picture)
 
 
 def check_file(cfg: dict, path: str, label: str, on_progress: Optional[Callable] = None,

@@ -583,6 +583,20 @@ def _pes_pts(data: bytes, at: int) -> Optional[int]:
     return ((b[0] & 0x0E) << 29) | (b[1] << 22) | ((b[2] & 0xFE) << 14) | (b[3] << 7) | (b[4] >> 1)
 
 
+def ts_jump_seconds(data: bytes, before: float, at: float, longest: float) -> float:
+    """How many of the seconds between `before` and `at`, the stream's timestamps ahead of `data`
+    (whole transport packets) and after it (OutputClock.end), are holes over `longest` that no
+    picture or sound in it fills: a jump in the timestamps, not a chunk that holds that much."""
+    seen = []
+    for packet in range(0, len(data) - _TS_PACKET + 1, _TS_PACKET):
+        if data[packet] == 0x47 and data[packet + 1] & 0x40:
+            pts = _pes_pts(data, packet)
+            if pts is not None:
+                seen.append((pts + round((at * 90000 - pts) / _PTS_WRAP) * _PTS_WRAP) / 90000)
+    stops = [before, *sorted(s for s in seen if before < s < at), at]
+    return sum(b - a for a, b in zip(stops, stops[1:]) if b - a > longest)
+
+
 def build_relay_cmd(cfg: dict, url: str, *, pace_realtime: bool = False,
                     resume_at: float = 0.0) -> list:
     """ffmpeg "connect + stream-copy to MPEG-TS on stdout" command for the output feed's

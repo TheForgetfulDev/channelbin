@@ -66,6 +66,7 @@ class _Pass(GameRig):
 class AtOnceTests(_Pass):
 
     def test_every_account_has_a_check_in_flight_at_the_same_time(self):
+        self.clock.in_order = False
         chans = self.wide(4)
         barrier = threading.Barrier(4)
         seen = []
@@ -261,6 +262,7 @@ class CarriersTests(_Pass):
         return sorted(db.session.get(Channel, cid).provider_channel_id for cid in self.checked)
 
     def test_three_accounts_check_one_accounts_channels_at_once(self):
+        self.clock.in_order = False
         listed, others = self.carried(3)
         barrier = threading.Barrier(3)
 

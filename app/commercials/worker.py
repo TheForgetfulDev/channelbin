@@ -10,6 +10,7 @@ A check's socket carries a live channel's MPEG-TS in, straight to its ffmpeg's s
 out as lines of JSON:
 
     {"hello": version}                      it is being checked
+    {"picture": seconds}                    live, when each keyframe is, on the stream's clock from its start
     {"second": n, "is": state, "share": [show, ad, ad beside the show]}       live, one a second
     {"done": {...}}                         a file's breaks, in seconds from its start
     {"progress": seconds}                   how far into a file it is
@@ -194,6 +195,8 @@ class Check:
                             complaint = (complaint + data)[-STDERR_KEEP:]
                     for when, jpeg in pictures.ready():
                         pictured = time.monotonic()
+                        if live:
+                            self._say(picture=round(when, 2))
                         im = Image.open(io.BytesIO(jpeg)).convert('RGB')
                         says = detector.described(self._net, [detector.for_image_model(im)])[0]
                         seconds.picture(when, says, np.asarray(im.convert('L')))

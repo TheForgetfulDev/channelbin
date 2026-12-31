@@ -17,7 +17,7 @@ from flask import (Blueprint, render_template, request, redirect, url_for, flash
                    jsonify, send_file, current_app, session)
 
 from ..json_numbers import is_whole, whole_number
-from .. import audio_language, db, health_bands, nav, output_feed, public_listener, themes
+from .. import audio_language, db, health_bands, long_jobs, nav, output_feed, public_listener, themes
 from ..config import (resolve_app_path, load_config, save_config, config_default, is_restart_needed, public_url, public_url_problem,
                       RESTART_REQUIRED_KEYS, set_nested, mask_config, redact_sensitive_diff_lines, _is_sensitive_path,
                       _load_config_file, config_write_lock, load_for_edit, changed_from_default,
@@ -38,6 +38,7 @@ from .ai_mcp import KEY_MAX_FAILURES
 from ..channel_search import PAGE_SIZE_OPTIONS, configured_page_size
 from ..channel_tester import no_profile_label
 from ..fmt_utils import plural
+from ..long_jobs import long_job
 from ..game_check import settings as game_check_settings
 from ..alerts import (ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, SEVERITY_CHIPS,
                       SEVERITY_ORDER, routing_row)
@@ -188,10 +189,14 @@ def _apply_sync_interval_change() -> str:
 def _after_switched_off(path: str, value) -> None:
     """What a switch going off ends, for every way a setting changes while the app runs (the
     field route, the raw editor and a restored backup): a play or an event stream left running would outlive the switch.
-    Pause and rewind's settings reach the plays that are running whichever way they changed."""
+    Pause and rewind's settings, and the switch for finding commercials, reach the plays that are
+    running whichever way they changed."""
     if path.startswith('integrations.output_feed.rewind'):
         from .. import output_feed
         output_feed.rewind_refresh()
+    if path == 'integrations.output_feed.find_commercials':
+        from ..commercials import live as commercials_live
+        commercials_live.refresh()
     if value:
         return
     # Turning the feed off ends every IPTV player watching through it, by name: a relay left
@@ -476,6 +481,25 @@ def _number_setting(path, value):
 def api_settings_field():
     """Save a single config field. Body: {path, value}."""
     data = request.get_json(silent=True) or {}
+    if data.get('path') == 'integrations.output_feed.find_commercials' and data.get('value') is True:
+        return _switch_on_finding_commercials()
+    return _save_field()
+
+
+@long_job('Downloading the commercial detector\'s image model, in MB')
+def _switch_on_finding_commercials():
+    """The switch goes on only once the detector can run, which may take a download first."""
+    from ..commercials import live as commercials_live
+    problem = commercials_live.switch_on_problem(
+        lambda so_far, whole: long_jobs.report(done=so_far // 10 ** 6, total=whole // 10 ** 6))
+    if problem:
+        return jsonify({'error': f'Looking for commercials stays off. {problem}'}), 400
+    return _save_field()
+
+
+def _save_field():
+    """The save itself, of the request's {path, value}."""
+    data = request.get_json(silent=True) or {}
     path = data.get('path', '')
     value = data.get('value')
 
@@ -754,7 +778,7 @@ def api_settings_field():
                     return jsonify({'error': 'Value must be a whole number'}), 400
                 low, high = output_feed.SETTING_BOUNDS[leaf]
                 value = min(high, max(low, value))
-            if leaf == 'rewind' and not isinstance(value, bool):
+            if leaf in ('rewind', 'find_commercials') and not isinstance(value, bool):
                 return jsonify({'error': 'The switch takes true or false.'}), 400
             if leaf == 'rewind_minutes':
                 # A length a person picks: a default and an estimate, no ceiling.

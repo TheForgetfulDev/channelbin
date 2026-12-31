@@ -396,7 +396,7 @@ def _feed_gated():
                                              'max_viewers', 'idle_seconds',
                                              'max_session_hours', 'xmltv_days',
                                              'sports_before_minutes', 'sports_after_minutes',
-                                             'sports_logos', 'up_next_results', 'rewind')}
+                                             'sports_logos', 'up_next_results', 'rewind', 'find_commercials')}
     for leaf in ('rewind_minutes', 'rewind_dir'):
         out[f'{of}.{leaf}'] = f'{off} and ChannelBin TV: pause and rewind live TV is off'
     out[f'{of}.held_seats'] = f'{off} and How the IPTV player gets the stream is Proxy'

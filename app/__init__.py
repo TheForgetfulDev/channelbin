@@ -405,6 +405,9 @@ def create_app(config_overrides=None, start_scheduler=True):
         from . import output_feed
         output_feed.recover_shutdown_plays(app)
         output_feed.sweep_rewind(cfg)
+        from .commercials import live as commercials_live
+        commercials_live.settle_at_start()
+        commercials_live.refresh(cfg)
         from . import player_messages
         player_messages.clear_restart_notices()
         if tags_table_is_new:

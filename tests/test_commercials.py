@@ -375,7 +375,7 @@ worker.Check._spawn = spawn
         for pid in self._ffmpegs():
             os.kill(int(pid), signal.SIGSTOP)
         chunk, slowest = b'\0' * (1 << 20), 0.0
-        for _ in range(64):
+        for _ in range(128):
             began = time.monotonic()
             taken = check.feed(chunk)
             slowest = max(slowest, time.monotonic() - began)

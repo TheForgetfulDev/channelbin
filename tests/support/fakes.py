@@ -68,13 +68,16 @@ def own_app_context(app):
 
 class FakeTime:
     """A clock only sleep() moves, so a rest takes no real time and its length can be read.
-    `workers` stands in for channel_tester.AccountWorkers to put a run on it."""
+    `workers` stands in for channel_tester.AccountWorkers to put a run on it, one that hands
+    out its channels one at a time (_PickedInOrder)."""
 
     def __init__(self):
         self.now = 0.0
         self.slept = []
         self._lock = threading.Lock()
         self.on_sleep = None
+        # Off for a test whose own stand-ins must all be reached at the same moment.
+        self.in_order = True
 
     def clock(self):
         return self.now
@@ -88,7 +91,52 @@ class FakeTime:
 
     def workers(self, *args, **kw):
         from app import test_workers
-        return test_workers.AccountWorkers(*args, clock=self.clock, sleep=self.sleep, **kw)
+        source, *rest = args
+        if self.in_order:
+            source = _PickedInOrder(source)
+        return test_workers.AccountWorkers(source, *rest, clock=self.clock, sleep=self.sleep, **kw)
+
+
+class _PickedInOrder:
+    """A run's source whose next pick waits until the last one has reached its stand-in test
+    (TurnsInOrder.turn()) or ended. A run picks its channels in order, but each on its own
+    thread, so on a busy machine the second could get to its stand-in before the first."""
+    _mine = threading.local()
+
+    def __init__(self, source, timeout: float = 20.0):
+        self._source = source
+        self._picking = threading.Lock()
+        self._timeout = timeout
+
+    def has_more(self, account_id):
+        return self._source.has_more(account_id)
+
+    def next_for(self, account_id):
+        if not self._picking.acquire(timeout=self._timeout):
+            raise AssertionError('the last channel picked never reached its stand-in test')
+        self._mine.held = self._picking
+        turn = None
+        try:
+            turn = self._source.next_for(account_id)
+        finally:
+            if not callable(turn):
+                self.reached()
+        if not callable(turn):
+            return turn
+
+        def run():
+            try:
+                return turn()
+            finally:
+                self.reached()
+        return run
+
+    @classmethod
+    def reached(cls) -> None:
+        """This thread's pick got to its stand-in, or came to nothing: the next may be made."""
+        held, cls._mine.held = getattr(cls._mine, 'held', None), None
+        if held is not None:
+            held.release()
 
 
 class TurnsInOrder:
@@ -116,6 +164,7 @@ class TurnsInOrder:
         with self._lock:
             n = next(self._seq)
             self._inside.append(n)
+        _PickedInOrder.reached()
         try:
             deadline = time.monotonic() + self._timeout
             while True:

@@ -2113,6 +2113,8 @@ def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> 
         {'channel_id': None}, synchronize_session=False)
     OutputFeedPlayStretch.query.filter(OutputFeedPlayStretch.channel_id.in_(ids)).update(
         {'channel_id': None}, synchronize_session=False)
+    CommercialCheck.query.filter(CommercialCheck.channel_id.in_(ids)).update(
+        {'channel_id': None}, synchronize_session=False)
     EpgScanScheduleChannel.query.filter(EpgScanScheduleChannel.channel_id.in_(ids)).delete(
         synchronize_session=False)
     return unlinked
@@ -5121,6 +5123,49 @@ class PlayerStretchReadings(db.Model):
     device_id = db.Column(db.Integer)
     facts     = db.Column(db.Text, nullable=False, default='{}', server_default=db.text("'{}'"))
     readings  = db.Column(db.Text, nullable=False)
+
+
+class CommercialCheck(db.Model):
+    """One look for commercials on one source of a channel a ChannelBin TV was watching: what the
+    detector said of each second, and when it said it (app/commercials/live.py, dev/changelog/2476).
+    Kept 30 days to be measured by dev/tools/commercials_live_report.py; nothing is muted because of
+    it. Written about once a minute while it runs (`saved_at`) and once more at its end.
+
+    `why` is what made it a sport, `recording_id` the recording whose file it was read from (a plain
+    id, kept after the recording is deleted), `ended_why` a sentence. Seconds are counted from the
+    first one checked. `keyframe_seconds` is the usual time between the pictures it can read and
+    `keyframe_longest` the longest. The three JSON columns:
+
+    - `programs`: [[second, title, start, stop, SportsEvent id]], each from the second it was seen at.
+    - `answers`: {"is": one letter a second (s show, a commercial, b commercial beside the show), "sure":
+      [the likeliest one's percent], "took": [seconds from when it had arrived to its answer]}.
+    - `measures`: {"clock": [[second, seconds after started_at it had arrived]], every 10, "jumps": [[second,
+      seconds the stream's own timestamps skipped there]], "pictures":
+      what each TV said it was showing (live.PICTURE_KEYS), "load": the detector's whole process
+      (live.LOAD_KEYS)}."""
+    __tablename__ = 'commercial_checks'
+    __table_args__ = (
+        db.Index('ix_commercial_checks_started', 'started_at'),
+        db.Index('ix_commercial_checks_channel', 'channel_id'),
+    )
+    id           = db.Column(db.Integer, primary_key=True)
+    channel_id   = db.Column(db.Integer)
+    channel_name = db.Column(db.String(255), nullable=False, default='', server_default=db.text("''"))
+    account_id   = db.Column(db.Integer)
+    recording_id = db.Column(db.Integer)
+    why          = db.Column(db.String(60), nullable=False, default='', server_default=db.text("''"))
+    started_at   = db.Column(db.DateTime, nullable=False)
+    saved_at     = db.Column(db.DateTime, nullable=False)
+    ended_at     = db.Column(db.DateTime)
+    ended_why    = db.Column(db.Text)
+    detector     = db.Column(db.String(60))
+    seconds      = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    ad_seconds   = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    keyframe_seconds = db.Column(db.Float)
+    keyframe_longest = db.Column(db.Float)
+    programs     = db.Column(db.Text, nullable=False, default='[]', server_default=db.text("'[]'"))
+    answers      = db.Column(db.Text, nullable=False)
+    measures     = db.Column(db.Text, nullable=False)
 
 
 # What the TVs of a guest's login may do about a channel with something wrong with it

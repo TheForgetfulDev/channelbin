@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -150,6 +151,7 @@ class WalkTests(GameRig):
         """The third account asks while the recording's own channel is still ahead of the
         recent pass, and decides once that channel's check has started. The check in flight
         and the recent pass are the two the plan needs, so it opens nothing."""
+        self.clock.in_order = False
         # No fourth account: its worker would count the recent pass before the third decides.
         lone, wide = self.supercars(wide_scores=(80, 60))
         make_channel_test(wide[0], all_null=False, status='COMPLETED',
@@ -741,6 +743,21 @@ class OwnPlanTests(OwnPlanRig):
         words = self.start(rule=game_check.RULE_WORKING, count=3, max_checks=10)
         self.assertEqual(self.checked, [c.id for c in chans[:4]])
         self.assertIn('set to check until 3 worked, at most 10 checks', words)
+
+    def test_a_slow_thread_does_not_change_the_order_a_test_reads(self):
+        """The rig's own: a channel picked first whose thread was held up a moment was written down
+        second, on a busy machine (dev/docs/BUGS.md 2026-12-30)."""
+        chans = self.wide(4)
+        real, calls = channel_tester._logging_as, []
+
+        def slow(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                time.sleep(0.3)
+            return real(*args)
+        with mock.patch.object(channel_tester, '_logging_as', side_effect=slow):
+            self.start(rule=game_check.RULE_CHECKS, count=4)
+        self.assertEqual(self.checked, [c.id for c in chans])
 
     def test_until_x_work_across_y_accounts_needs_both(self):
         """Three working on one account is not enough for two accounts; one more on another is."""

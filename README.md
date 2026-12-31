@@ -968,3 +968,8 @@ MIT. See [LICENSE](LICENSE).
 One third-party library ships in the repo: [hls.js](https://github.com/video-dev/hls.js), under
 the Apache License 2.0, in `static/vendor/hls.js/` with its license text and a notice naming the
 version. It plays the live channel preview in browsers without native HLS support.
+
+Looking for commercials, off by default, uses the picture half of
+[CLIP](https://github.com/openai/CLIP) ViT-B/32 by OpenAI, under the MIT License. It is not in the repo:
+ChannelBin downloads it when the switch is turned on. Its license text is in
+`app/commercials/NOTICE.md`.
