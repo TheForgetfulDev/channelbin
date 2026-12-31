@@ -1545,6 +1545,9 @@ LISTED_KINDS = (KIND_LISTED, KIND_LISTED_GROUP)
 #: whichever place it is listed from. A branch about what plays asks these; one about the place
 #: names the kinds.
 SINGLE_KINDS = (KIND_CHANNEL, KIND_DYNAMIC, KIND_LISTED)
+
+#: ChannelBin's own channels, whose programs guide_programs() works out instead of reading listings.
+OWN_GUIDE_KINDS = (KIND_SPORTS, KIND_UP_NEXT, KIND_PIP)
 MERGED_KINDS = (KIND_GROUP, KIND_DYNAMIC_GROUP, KIND_LISTED_GROUP)
 
 #: Where sports channels' feed ids start. Channels and groups between them use every integer
