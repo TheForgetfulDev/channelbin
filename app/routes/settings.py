@@ -189,12 +189,12 @@ def _apply_sync_interval_change() -> str:
 def _after_switched_off(path: str, value) -> None:
     """What a switch going off ends, for every way a setting changes while the app runs (the
     field route, the raw editor and a restored backup): a play or an event stream left running would outlive the switch.
-    Pause and rewind's settings, and the switch for finding commercials, reach the plays that are
+    Pause and rewind's settings, and the two switches for commercials, reach the plays that are
     running whichever way they changed."""
     if path.startswith('integrations.output_feed.rewind'):
         from .. import output_feed
         output_feed.rewind_refresh()
-    if path == 'integrations.output_feed.find_commercials':
+    if path in ('integrations.output_feed.find_commercials', 'integrations.output_feed.mute_commercials'):
         from ..commercials import live as commercials_live
         commercials_live.refresh()
     if value:
@@ -778,7 +778,7 @@ def _save_field():
                     return jsonify({'error': 'Value must be a whole number'}), 400
                 low, high = output_feed.SETTING_BOUNDS[leaf]
                 value = min(high, max(low, value))
-            if leaf in ('rewind', 'find_commercials') and not isinstance(value, bool):
+            if leaf in ('rewind', 'find_commercials', 'mute_commercials') and not isinstance(value, bool):
                 return jsonify({'error': 'The switch takes true or false.'}), 400
             if leaf == 'rewind_minutes':
                 # A length a person picks: a default and an estimate, no ceiling.

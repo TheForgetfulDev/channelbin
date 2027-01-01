@@ -997,9 +997,10 @@ def rewind_card(fcfg: dict) -> dict:
 
 
 def commercials_card(fcfg: dict) -> dict:
-    """The switch for finding commercials on the Settings tab, and what it is doing now."""
+    """The switches for commercials on the Settings tab, and what finding them is doing now."""
     from .commercials import live
-    return {'on': fcfg.get('find_commercials') is True, 'status': live.status_words()}
+    return {'on': fcfg.get('find_commercials') is True, 'mute': fcfg.get('mute_commercials') is True,
+            'status': live.status_words()}
 
 
 def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dict:

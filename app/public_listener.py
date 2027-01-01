@@ -58,6 +58,7 @@ SERVICES = {
         'player_api.play_move_options', 'player_api.play_move', 'player_api.play_stopped',
         'player_api.play_still_watching',
         'player_api.play_pause', 'player_api.play_play', 'player_api.play_seek',
+        'player_api.play_ad_sound',
         'player_api.play_stream',
         'player_api.messages', 'player_api.message_read', 'player_api.settings',
         'player_api.record_options', 'player_api.play_record_options', 'player_api.record',

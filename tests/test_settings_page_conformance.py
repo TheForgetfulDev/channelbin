@@ -171,7 +171,7 @@ class SettingsPageConformanceTests(unittest.TestCase):
         feed = {f'integrations.output_feed.{k}' for k in (
             'enabled', 'mode', 'max_viewers', 'xmltv_days', 'sports_before_minutes', 'sports_after_minutes',
             'sports_logos', 'up_next_results', 'reserve_seconds', 'idle_seconds', 'max_session_hours', 'buffer_mb',
-            'rewind', 'rewind_minutes', 'rewind_dir', 'find_commercials')}
+            'rewind', 'rewind_minutes', 'rewind_dir', 'find_commercials', 'mute_commercials')}
         self.assertEqual(linked, feed | {'flask.public_url'})
         self.assertEqual(also['integrations.output_feed.mode'], '/iptv-output?tab=settings')
         self.assertEqual(also['flask.public_url'], '/settings/notifications')
@@ -762,6 +762,7 @@ class GatingAndOverrideTests(unittest.TestCase):
         f'{OF}.rewind_minutes': [f'{OF}.enabled', f'{OF}.rewind'],
         f'{OF}.rewind_dir': [f'{OF}.enabled', f'{OF}.rewind'],
         f'{OF}.find_commercials': [f'{OF}.enabled'],
+        f'{OF}.mute_commercials': [f'{OF}.enabled', f'{OF}.find_commercials'],
     }
 
     # Each is read with its apparent gate off, so dimming it would be a false claim.

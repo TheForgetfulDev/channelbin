@@ -1,6 +1,5 @@
-"""Commercials on live channels: which streams are checked, and what is kept of what was found.
-Nothing is muted because of it; it is kept to be measured (dev/docs/DESIGN-commercials.md 4.5,
-dev/changelog/2476).
+"""Commercials on live channels: which streams are checked, what is kept of what was found, and
+what a TV on one is told of it (dev/docs/DESIGN-commercials.md 4.5, 4.6, dev/changelog/2476, 2490).
 
 A LiveCheck is one source of one shared connection's (output_feed._FanRing holds it, as it holds
 the minutes kept for rewind): the connection hands it every chunk it hands its plays, and it
@@ -12,9 +11,13 @@ passes them to the detector's process and writes down each answer and when it ca
   the Asked it is given, so a rule by login, TV, kind of show or recording is a line there.
 - **A new source is a new check.** The connection ends the old one at the change, and the keeper
   starts the next with nothing carried over.
+- **It says when, and never what to do about it.** told() is the answers by the stream's own
+  timestamps; where that is on a TV's screen is output_feed.commercials_view()'s, and the icon,
+  the mute and the pause are the TV app's own.
 - The keeper is one thread, and the only writer of `commercial_checks`. It runs while a
   ChannelBin TV is on a channel and the switch is on, or while something is not written yet.
 """
+import itertools
 import json
 import logging
 import re
@@ -48,6 +51,20 @@ JUMP_SECONDS = 1.0
 #: What the TVs say is kept to this many rows: a day of one TV's.
 PICTURES_KEPT = 8640
 
+#: How long a check has to have run before "show" means much: the detector goes by how this channel
+#: has looked and sounded so far.
+LEARNING_SECONDS = 180
+#: "Not sure" is the detector's own sureness, averaged over the last UNSURE_OVER answers, under
+#: UNSURE_BELOW percent. On the two games checked live it was up 2% of the time and a third of what it
+#: was up on was wrong. Nothing is muted or left alone because of it: muting only when sure missed
+#: 75 more seconds of commercials in one game to save 18 of the show (dev/changelog/2490).
+UNSURE_OVER, UNSURE_BELOW = 5, 80
+#: How long a program still counts as a sport after the guide last said one was on: a game runs
+#: past its listing, and a TV that mutes sports only keeps muting it.
+SPORT_LASTS_SECONDS = 45 * 60.0
+#: What the viewers did about a check is kept to this many rows.
+PRESSES_KEPT = 2000
+
 #: The most a check is given at once as it starts.
 START_MAX_BYTES = service.PENDING_MAX_BYTES // 2
 
@@ -57,14 +74,20 @@ ENDED_CHANNEL = 'The channel stopped.'
 ENDED_OFF = 'Looking for commercials was switched off.'
 ENDED_RESTART = 'ChannelBin stopped.'
 
+NOT_ON = 'Looking for commercials is switched off.'
+NOT_HERE = 'ChannelBin is not looking for commercials on this channel.'
+
 #: One letter for each second in `answers`.
 LETTERS = {service.SHOW: 's', service.AD: 'a', service.AD_BESIDE_SHOW: 'b'}
+STATES = {letter: state for state, letter in LETTERS.items()}
 PICTURE_KEYS = ('t', 'device_id', 'picture', 'answered', 'buffered', 'paused')
+PRESS_KEYS = ('t', 'device_id', 'did', 'second')
 LOAD_KEYS = ('t', 'cpu_seconds', 'memory_mb', 'checks')
 
 WHY_SPORTS_CHANNEL = 'a sports channel\'s game'
 WHY_GAME = 'a game'
 WHY_CATEGORY = 'the guide says sports'
+WHY_EVERYTHING = 'a TV set to mute everything'
 #: Some guides give no category and end the description with it instead: "... (sports) - 2026-12-30".
 #: Alone it is a game; the shows about games there say "Sports talk" or the sport's name.
 SPORTS_AT_THE_END = re.compile(r'\(sports\)(?: - \d{4}-\d\d-\d\d)?\s*$', re.IGNORECASE)
@@ -85,13 +108,25 @@ class Asked(NamedTuple):
     tv_watching: bool
     showing: Showing
     recording_id: Optional[int] = None
+    everything: bool = False        # a TV on it is set to mute every kind of show
 
 
 def should_check(asked: Asked) -> bool:
-    """Whether this stream is checked: a ChannelBin TV is watching it and a sport is on. Asked
-    once a minute until it is yes, and never again for that source, so a game that runs past its
-    listing is checked to its end."""
-    return asked.switched_on and asked.tv_watching and bool(asked.showing.why)
+    """Whether this stream is checked: a ChannelBin TV is watching it, and a sport is on or that TV
+    wants every kind of show. Asked once a minute until it is yes, and never again for that source,
+    so a game that runs past its listing is checked to its end."""
+    return asked.switched_on and asked.tv_watching and (bool(asked.showing.why) or asked.everything)
+
+
+class Told(NamedTuple):
+    """What a check has answered, by the stream's timestamps."""
+    seconds: int                    # how many it has answered
+    answered: float                 # how far that is
+    learned: float                  # where its first LEARNING_SECONDS end
+    spans: list                     # [(from, to, state, whether it is not sure)], oldest first
+
+
+_serials = itertools.count(1)
 
 
 class LiveCheck:
@@ -101,8 +136,10 @@ class LiveCheck:
     def __init__(self, cfg: dict, source, showing: Showing):
         self.channel_id, self.channel_name = source.channel_id, source.channel_name
         self.account_id, self.recording_id = source.account_id, source.recording_id
-        self.why = showing.why
+        self.why = showing.why or WHY_EVERYTHING
+        self.serial = next(_serials)                # tells it from every other one, gone ones included
         self.programs = []
+        self._sport_until = float('-inf')
         self.row_id: Optional[int] = None
         self.started_at, self.started_mono = datetime.utcnow(), time.monotonic()
         self.ended_at: Optional[datetime] = None
@@ -117,7 +154,8 @@ class LiveCheck:
         self._jumps = []                            # (the timestamp after it, seconds it skipped)
         self._arrived: deque = deque()              # (seconds of the stream, when they had come)
         self._said, self._sure, self._took = [], [], []
-        self._clock, self._pictures, self._load = [], [], []
+        self._spans = []                            # [first second, the one after its last, letter, not sure]
+        self._clock, self._pictures, self._load, self._presses = [], [], [], []
         self._keyframe: Optional[float] = None
         self._gaps = []
         self.note_showing(showing)
@@ -162,6 +200,14 @@ class LiveCheck:
             second -= max(0.0, min(length, at - (after - length)))
         return second
 
+    def _at_of(self, second: float) -> float:
+        """The stream's timestamp the detector's `second` begins at: _second_of() the other way."""
+        at = self._starts_at + second
+        for after, length in self._jumps:
+            if at >= after - length:
+                at += length
+        return at
+
     def close(self, why: str) -> None:
         self._end(why)
         if self._detector is not None:
@@ -179,6 +225,12 @@ class LiveCheck:
             self._said.append(LETTERS[state])
             self._sure.append(round(100 * max(share)))
             self._took.append(None if came is None else round(now - came, 1))
+            late = self._sure[-UNSURE_OVER:]
+            is_now = [LETTERS[state], sum(late) < UNSURE_BELOW * len(late)]
+            if self._spans and self._spans[-1][2:] == is_now:
+                self._spans[-1][1] += 1
+            else:
+                self._spans.append([len(self._said) - 1, len(self._said), *is_now])
 
     def _picture(self, when: float) -> None:
         with self._lock:
@@ -204,11 +256,39 @@ class LiveCheck:
             self._pictures.append((round(now - self.started_mono, 1), device_id, round(self._second_of(at), 1),
                                    len(self._said), buffered, int(bool(paused))))
 
+    def told(self, since: int = 0) -> Optional[Told]:
+        """What it has answered. With `since`, the `seconds` of an earlier one, only the spans that are
+        new or have grown from there on: an answer is never taken back. None while nothing with a
+        timestamp has come."""
+        with self._lock:
+            if self._starts_at is None:
+                return None
+            spans = []
+            for first, after, letter, unsure in reversed(self._spans):
+                if after < since:
+                    break
+                spans.append((self._at_of(first), self._at_of(after), STATES[letter], unsure))
+            return Told(len(self._said), self._at_of(len(self._said)), self._at_of(LEARNING_SECONDS), spans[::-1])
+
+    @property
+    def sport(self) -> bool:
+        return time.monotonic() < self._sport_until
+
+    def note_press(self, device_id: Optional[int], did: str, at: Optional[float]) -> None:
+        """Somebody at a TV turned the sound back on over what was called a commercial (`did`), with the
+        picture at the stream's timestamp `at`; or the TV paused to let the answers get ahead."""
+        with self._lock:
+            if len(self._presses) < PRESSES_KEPT:
+                second = None if at is None or self._starts_at is None else round(self._second_of(at), 1)
+                self._presses.append((round(time.monotonic() - self.started_mono, 1), device_id, did, second))
+
     # ── The keeper's side ──
 
     def note_showing(self, showing: Showing) -> None:
         """Keep the program when it is not the one kept last, with the stream's second it was
         first seen at."""
+        if showing.why:
+            self._sport_until = time.monotonic() + SPORT_LASTS_SECONDS
         known = [showing.title, iso_or_none(showing.start), iso_or_none(showing.stop), showing.event_id]
         if (showing.title or showing.event_id) and (not self.programs or self.programs[-1][1:] != known):
             self.programs.append([max(0, round(self._reached)), *known])
@@ -224,6 +304,7 @@ class LiveCheck:
         with self._lock:
             said, sure, took, gaps = ''.join(self._said), list(self._sure), list(self._took), list(self._gaps)
             clock, pictures, load = list(self._clock), list(self._pictures), list(self._load)
+            presses = list(self._presses)
             jumps = [(round(self._second_of(at), 1), round(length, 1)) for at, length in self._jumps]
             ended_at, ended_why = self.ended_at, self.ended_why or None
         gaps.sort()
@@ -240,6 +321,7 @@ class LiveCheck:
             'measures': _packed({
                 'clock': clock, 'jumps': jumps,
                 'pictures': {'keys': PICTURE_KEYS, 'rows': pictures},
+                'presses': {'keys': PRESS_KEYS, 'rows': presses},
                 'load': {'keys': LOAD_KEYS, 'rows': load}})}
 
 
@@ -287,14 +369,15 @@ def showing_on(channel_id: int, event_id: Optional[int], now: datetime) -> Showi
 
 # ── The switch ───────────────────────────────────────────────────────────────────────────────
 
-_lock = threading.Lock()        # the four below; nothing else is taken under it
+_lock = threading.Lock()        # the five below; nothing else is taken under it
 _on = False
+_mute = False                   # whether the TVs may mute what is found
 _keeper: Optional[threading.Thread] = None
 _problem = ''                   # why nothing can be checked, in a sentence, for the settings page
 _running = 0
 _turning = threading.Lock()     # one turn at a time: the keeper's own state below
 _checks: list = []              # every LiveCheck not yet written for the last time
-_asked: dict = {}               # (ring id, source) -> when to ask about that source again
+_asked: dict = {}               # _key() -> when to ask about that source again
 _download_after = _pruned_mono = float('-inf')
 
 
@@ -302,15 +385,20 @@ def switched_on() -> bool:
     return _on
 
 
+def may_mute() -> bool:
+    return _on and _mute
+
+
 def refresh(cfg: Optional[dict] = None) -> None:
     """The switch may have changed: at the start, and at every save. Off ends every check."""
-    global _on, _problem
+    global _on, _mute, _problem
     if cfg is None:
         from ..config import load_config
         cfg = load_config()
-    on = cfg.get('integrations', {}).get('output_feed', {}).get('find_commercials') is True
+    settings = cfg.get('integrations', {}).get('output_feed', {})
+    on = settings.get('find_commercials') is True
     with _lock:
-        _on, _problem = on, ''
+        _on, _mute, _problem = on, settings.get('mute_commercials') is True, ''
     if not on:
         from .. import output_feed
         for source in output_feed.tv_sources():
@@ -401,7 +489,8 @@ def turn() -> bool:
 
 
 def _key(source) -> tuple:
-    return id(source.fan), source.source
+    # A TV that wants everything is asked for at once, not when the last answer's minute is up.
+    return id(source.fan), source.source, source.everything
 
 
 def _look_at(source, now: float) -> None:
@@ -415,7 +504,7 @@ def _look_at(source, now: float) -> None:
         return
     _asked[_key(source)] = now + ASK_AGAIN_SECONDS
     showing = showing_on(source.channel_id, source.event_id, datetime.utcnow())
-    if not should_check(Asked(_on, True, showing, source.recording_id)) or not _ready(now):
+    if not should_check(Asked(_on, True, showing, source.recording_id, source.everything)) or not _ready(now):
         return
     from ..config import load_config
     check = LiveCheck(load_config(), source, showing)
@@ -497,8 +586,8 @@ def status_words() -> str:
 
 
 def reset_for_tests() -> None:
-    global _on, _keeper, _problem, _running, _download_after, _pruned_mono
-    _on, _problem, _running = False, '', 0
+    global _on, _mute, _keeper, _problem, _running, _download_after, _pruned_mono
+    _on, _mute, _problem, _running = False, False, '', 0
     _checks.clear()
     _asked.clear()
     _download_after = _pruned_mono = float('-inf')

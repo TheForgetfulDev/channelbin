@@ -71,6 +71,8 @@ LOGIN_CHANGED = 'This TV\'s login was changed as the play was starting. Try agai
 #: The plain-http refusal is logged at most this often: a scanner must not fill the log.
 _PLAIN_LOG_SECONDS = 600.0
 _plain_logged = {'at': None}
+#: `commercials` on a stream request, as the relay names it.
+_COMMERCIALS = {'1': output_feed.COMMERCIALS_TOLD, 'everything': output_feed.COMMERCIALS_EVERYTHING}
 _PLAY_ID = re.compile(r'[A-Za-z0-9_-]{1,%d}' % player_api.PLAY_ID_MAX)
 
 
@@ -296,7 +298,8 @@ def stream(feed_id):
     """Play one feed id: the relay's own never-ending MPEG-TS, started through the same
     output_feed.start_session() an IPTV player's play starts through, in every mode. `play` is
     the id the TV made up for this play (a UUID), which every later request about it names.
-    `asks=1` says its app can put "Are you still watching?" on screen, and `idle` how many
+    `commercials` asks to be told which of it is commercials, and with `everything` to have them
+    looked for whatever is on. `asks=1` says its app can put "Are you still watching?" on screen, and `idle` how many
     seconds ago the viewer last did something, when the app opened the channel again by itself."""
     device, login = g.device, g.device.login
     play_id = request.args.get('play') or request.headers.get('X-Play-Id') or ''
@@ -355,6 +358,7 @@ def stream(feed_id):
                                idle=int(idle) if idle.isdecimal() and len(idle) <= _ID_DIGITS else 0)
     if request.args.get('rewind') == '1':
         output_feed.offer_rewind(session, now, device.login.can_rewind)
+    session.commercials = _COMMERCIALS.get(request.args.get('commercials'), '')
     # The body runs after this request has ended, outside any request or app context, as an
     # IPTV player's does: everything it needs is on the session.
     return Response(output_feed.stream(session), mimetype='video/mp2t',
@@ -422,7 +426,8 @@ def play_state(play_id):
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    return jsonify(_play_view(session))
+    commercials, _told = output_feed.commercials_view(session)
+    return jsonify({**_play_view(session), **({'commercials': commercials} if commercials is not None else {})})
 
 
 @player_api_bp.route('/plays/<play_id>/readings', methods=['POST'])
@@ -494,11 +499,14 @@ def play_stream(play_id):
 def play_pause(play_id):
     """The TV paused its live play: ChannelBin holds its place, and Play carries on from there
     on the response it has (dev/docs/DESIGN-own-player.md 16). 409 with the sentence when this
-    play cannot be paused; the app then has nothing to hold the picture for."""
+    play cannot be paused; the app then has nothing to hold the picture for. `auto` says the TV
+    paused by itself, to let ChannelBin find the commercials before it shows them."""
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    why, behind = output_feed.rewind_pause(session, g.player_whole, _seconds(_body().get('position')))
+    body = _body()
+    why, behind = output_feed.rewind_pause(session, g.player_whole, _seconds(body.get('position')),
+                                           pressed=body.get('auto') is not True)
     if why:
         return jsonify({'error': why}), 409
     return jsonify({**_play_view(session), 'behind': behind})
@@ -540,6 +548,20 @@ def play_seek(play_id):
     if 'error' in done:
         return jsonify(done), 409
     return jsonify({**_play_view(session), 'reopen': done['reopen'], 'behind': done['behind']})
+
+
+@player_api_bp.route('/plays/<play_id>/ad-sound', methods=['POST'])
+def play_ad_sound(play_id):
+    """Somebody at the TV turned the `sound` back on (true) during what it was muting, or off again
+    (false), with the picture `position` seconds into the response. The TV does it by itself; this
+    keeps the press beside the detector's answers."""
+    session = _play(play_id)
+    if session is None:
+        return jsonify({'error': _NO_PLAY}), 404
+    body = _body()
+    if not isinstance(body.get('sound'), bool):
+        return jsonify({'error': 'Send "sound", true or false.'}), 400
+    return jsonify({'kept': output_feed.note_ad_sound(session, body['sound'], _seconds(body.get('position')))})
 
 
 @player_api_bp.route('/plays/<play_id>/still-watching', methods=['POST'])

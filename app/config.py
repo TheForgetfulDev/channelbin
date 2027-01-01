@@ -628,10 +628,13 @@ _DEFAULTS = {
             'rewind': False,
             'rewind_minutes': 5,
             'rewind_dir': '',
-            # Look for commercials on the sports a ChannelBin TV is watching and keep what was
-            # found, muting nothing (app/commercials/live.py, dev/changelog/2476). Turning it on
+            # Look for commercials on the sports a ChannelBin TV is watching, tell the TV and keep
+            # what was found (app/commercials/live.py, dev/changelog/2476). Turning it on
             # downloads the detector's image model.
             'find_commercials': False,
+            # Whether a ChannelBin TV may turn its sound off during them: each TV has a setting
+            # of its own for when (dev/changelog/2490).
+            'mute_commercials': False,
         },
         # The player API (app/player_api.py, dev/changelog/2292): what a ChannelBin TV app
         # talks to. It plays through the IPTV output, so it answers only while that is on too.

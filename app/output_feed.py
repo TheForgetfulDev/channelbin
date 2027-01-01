@@ -4095,6 +4095,7 @@ class _FanRing(Ring):
                 shift = resume_at - (start_at if chunks and start_at is not None else self.origin)
             if abs(shift) < 0.001:
                 shift = 0.0
+            viewer._joined_at = resume_at
             if shift:
                 viewer._shifts[viewer.ring.source] = shift
             for arrived, data, at in chunks:
@@ -4237,6 +4238,7 @@ class _FanRing(Ring):
             shift = resume_at - (at if at is not None else self.origin) if resume_at > 0 else 0.0
             if abs(shift) < 0.001:
                 shift = 0.0
+            viewer._joined_at = resume_at
             if shift:
                 viewer._shifts[viewer.ring.source] = shift
             self._viewers = [(v, shift if v is viewer else s) for v, s in self._viewers]
@@ -4644,6 +4646,11 @@ class RelaySession:
     # More of the same sentence, for a login that is told whole reasons: it can name the folder.
     rewind_detail: str = ''
     rewind_turns: int = 0
+    # Commercials (commercials_view()), on a play: what its TV's app asked to be told
+    # (COMMERCIALS_TOLD, COMMERCIALS_EVERYTHING; '' for nothing), and where in its own timestamps
+    # what it is being sent now begins, 0 for the start of its first response.
+    commercials: str = ''
+    _joined_at: float = field(default=0.0, repr=False)
     # On a shared connection: the ids of the plays asking to join it (guarded by _lock).
     _pending: set = field(default_factory=set, repr=False)
     # On a shared connection: the plays whose time on it is running, {play id: (play, since)},
@@ -5045,10 +5052,12 @@ def _behind_locked(fan: '_FanRing', at: Optional[float]) -> float:
     return max(0.0, newest - at) if newest is not None and at is not None else 0.0
 
 
-def rewind_pause(session: RelaySession, whole: bool = False, position: Optional[float] = None) -> tuple:
+def rewind_pause(session: RelaySession, whole: bool = False, position: Optional[float] = None,
+                 pressed: bool = True) -> tuple:
     """The play's TV paused, `position` seconds into the response it is reading. ('', how far
     behind live its picture is) when ChannelBin holds its place from here; else (why not, in a
-    sentence, 0.0). A press of the remote, so "Are you still watching?" waits again."""
+    sentence, 0.0). A press of the remote, so "Are you still watching?" waits again; `pressed` is
+    False when the TV paused by itself, to let the commercials be found before it shows them."""
     with _lock:
         fan, why = _rewind_refusal_locked(session)
         if fan is None:
@@ -5059,8 +5068,12 @@ def rewind_pause(session: RelaySession, whole: bool = False, position: Optional[
                     else REWIND_NOT_HERE), 0.0
         session.paused = True
         session.rewind_note = session.rewind_detail = ''
-        behind = _behind_locked(fan, _picture_at_locked(session, fan, position))
-    still_watching(session)
+        at = _picture_at_locked(session, fan, position)
+        behind = _behind_locked(fan, at)
+        if not pressed and fan.check is not None:
+            fan.check.note_press(session.device_id, PRESS_PAUSED, at)
+    if pressed:
+        still_watching(session)
     return '', round(behind, 1)
 
 
@@ -5216,6 +5229,7 @@ class WatchedSource(NamedTuple):
     event_id: Optional[int]         # the game a sports channel's play is on
     recording_id: Optional[int]     # the recording whose file it reads, None for a provider's stream
     check: Optional['commercials_live.LiveCheck']
+    everything: bool = False        # a TV on it is set to mute every kind of show
 
 
 def tv_sources() -> list:
@@ -5233,8 +5247,79 @@ def tv_sources() -> list:
                     out.append(WatchedSource(
                         fan, fan.source, conn.channel_id, conn.channel_name, conn.account_id,
                         next((v.event_id for v in tvs if v.event_id is not None), None),
-                        conn.ride.recording_id if conn.ride is not None else None, fan.check))
+                        conn.ride.recording_id if conn.ride is not None else None, fan.check,
+                        any(v.commercials == COMMERCIALS_EVERYTHING for v in tvs)))
     return out
+
+
+#: What a TV may ask of its play (RelaySession.commercials): what is found on a channel that is
+#: checked anyway, or this one checked whatever is on.
+COMMERCIALS_TOLD, COMMERCIALS_EVERYTHING = 'told', 'everything'
+#: What a TV or a person at it did about what was found (LiveCheck.note_press()).
+PRESS_SOUND_ON, PRESS_SOUND_OFF, PRESS_PAUSED = 'sound_on', 'sound_off', 'paused'
+
+
+def commercials_view(session: RelaySession, told: Optional[tuple] = None) -> tuple:
+    """(what the play's TV is told of the commercials on it, what it has been told once it has that).
+    (None, `told`) for a play whose app did not ask, and between two responses.
+
+    Times are seconds into the response the TV is reading, as its player counts them:
+    _picture_at_locked() the other way. A new response is a new `response` and starts from nothing.
+    Within one, a source that took over midway is placed by its own shift, so nothing is said of
+    what was sent before that (`_joined_at`), which the TV holds a minute of and was told already.
+
+    `told` is the second value of the call before: with it, `spans` are only what came or grew
+    since, from `from` on, and the app puts them in place of what it holds from there."""
+    if not session.commercials:
+        return None, told
+    with _lock:
+        ring = session.ring
+        with ring._cv:
+            started, reader, holding = ring.response_at, ring.reader, ring.holding
+        if holding or started is None or not session.live:
+            return None, told
+        view = {'response': reader, 'on': False, 'why': '', 'mute': commercials_live.may_mute(), 'sport': False,
+                'answered': None, 'learning_until': None, 'from': None, 'spans': []}
+        fan = _rewind_fan_locked(session)
+        check, shift = None, None
+        if fan is not None:
+            with fan._cv:
+                check, shift = fan.check, fan.shift_of(session)
+        if check is None or check.over or shift is None:
+            view['why'] = (commercials_live.NOT_ON if not commercials_live.switched_on()
+                           else check.ended_why if check is not None and check.over else commercials_live.NOT_HERE)
+            return view, (reader, None, None, 0)
+        joined = session._joined_at
+        same = told is not None and told[:3] == (reader, check.serial, joined)
+        said = check.told(told[3] if same else 0)
+        if said is None:  # looked at, and nothing of it has come yet
+            view.update(on=True, sport=check.sport)
+            return view, (reader, None, None, 0)
+        begins = max(0.0, joined - started)
+
+        def place(at: float) -> float:
+            return round(max(begins, at + shift - started), 2)
+        view.update(on=True, sport=check.sport, answered=place(said.answered), learning_until=place(said.learned))
+        view['spans'] = [{'from': place(a), 'to': place(b), 'is': state, 'unsure': unsure}
+                         for a, b, state, unsure in said.spans if place(b) > begins]
+        view['from'] = view['spans'][0]['from'] if view['spans'] else view['answered']
+        return view, (reader, check.serial, joined, said.seconds)
+
+
+def note_ad_sound(session: RelaySession, on: bool, position: Optional[float]) -> bool:
+    """A person at the play's TV turned the sound back on during what was called a commercial, or off
+    again: kept beside the answers, as a word on whether they were right. Whether it was kept. A
+    press of the remote, so "Are you still watching?" waits again."""
+    with _lock:
+        fan = _rewind_fan_locked(session)
+        check = fan.check if fan is not None else None
+        if check is not None and check.over:
+            check = None  # its row is saved: a press added now would be kept nowhere
+        if check is not None:
+            check.note_press(session.device_id, PRESS_SOUND_ON if on else PRESS_SOUND_OFF,
+                             _picture_at_locked(session, fan, position))
+    still_watching(session)
+    return check is not None
 
 
 def _tend_commercials() -> None:

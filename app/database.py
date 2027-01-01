@@ -5128,8 +5128,8 @@ class PlayerStretchReadings(db.Model):
 class CommercialCheck(db.Model):
     """One look for commercials on one source of a channel a ChannelBin TV was watching: what the
     detector said of each second, and when it said it (app/commercials/live.py, dev/changelog/2476).
-    Kept 30 days to be measured by dev/tools/commercials_live_report.py; nothing is muted because of
-    it. Written about once a minute while it runs (`saved_at`) and once more at its end.
+    A TV may turn its sound off by these answers. Kept 30 days to be measured by
+    dev/tools/commercials_live_report.py and dev/tools/ad_check_live.py. Written about once a minute while it runs (`saved_at`) and once more at its end.
 
     `why` is what made it a sport, `recording_id` the recording whose file it was read from (a plain
     id, kept after the recording is deleted), `ended_why` a sentence. Seconds are counted from the
@@ -5141,7 +5141,8 @@ class CommercialCheck(db.Model):
       [the likeliest one's percent], "took": [seconds from when it had arrived to its answer]}.
     - `measures`: {"clock": [[second, seconds after started_at it had arrived]], every 10, "jumps": [[second,
       seconds the stream's own timestamps skipped there]], "pictures":
-      what each TV said it was showing (live.PICTURE_KEYS), "load": the detector's whole process
+      what each TV said it was showing (live.PICTURE_KEYS), "presses": the sound turned back on or off and
+      the pauses a TV made by itself (live.PRESS_KEYS), "load": the detector's whole process
       (live.LOAD_KEYS)}."""
     __tablename__ = 'commercial_checks'
     __table_args__ = (
