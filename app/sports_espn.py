@@ -74,12 +74,10 @@ LEAGUES = {
     4573: EspnLeague('racing/nascar-secondary', SOURCE_FETCH_SEASON),
 }
 
-#: Days 0 to DAILY_DAYS (today, tomorrow and the day after) are asked every day; later days up to the
-#: guide's last every other day (dev/changelog/2066). About 25 calls a day for
-#: prod's 7 ESPN leagues in season.
-DAILY_DAYS = 2
-LATER_EVERY = timedelta(days=2)
-EMPTY_RECHECK = timedelta(days=3)
+#: Everything asked is asked again this long after its last answer: every day from today to the
+#: guide's last, a day with no games too, since a game can move onto it, and a racing season
+#: (dev/changelog/2496). Six times a day, about 210 calls for 4 team leagues, 3 series and a 7-day guide.
+ASK_EVERY = timedelta(hours=4)
 REFUSED_RETRY = timedelta(hours=1)
 #: How often the days asked are brought up to date with today and the guide's reach.
 PLAN_EVERY = timedelta(hours=1)
@@ -130,9 +128,8 @@ LIVE_ARM_EVERY = timedelta(seconds=60)
 TIE_WINDOW = timedelta(hours=20)
 #: One team at the same minute is that team's game (19.3 step 2); sports_match.AGREE.
 TIE_AGREE = timedelta(minutes=5)
-#: A day ESPN last answered longer ago than this no longer stands in for TheSportsDB's lookups (19.13):
-#: days 3 on are asked every other day and an empty day every third, so a good answer is never older
-#: than this while ESPN works.
+#: A day ESPN last answered longer ago than this no longer stands in for TheSportsDB's lookups (19.13).
+#: Far longer than ASK_EVERY, so an ESPN outage of a day or two does not bring every lookup back.
 COVER_FRESH = timedelta(days=4)
 
 #: ESPN's racing session words (`competitions[].type.abbreviation`, measured 2026-12-17 on F1 2026:
@@ -589,9 +586,9 @@ def _followed_ids() -> set:
 
 def plan(now: datetime, cfg: dict, league_ids=None):
     """Bring each eligible league's queue rows up to date with today and the guide's reach: a row for
-    every day (or season) asked, new ones due now; a day already past, or past the guide's reach,
-    has nothing left to ask. A league that is no longer asked loses its rows, which stops its calls.
-    Inside the caller's unit: no outbound work, no commit."""
+    every day (or season) asked, new ones due now and none further off than ASK_EVERY; a day already
+    past, or past the guide's reach, has nothing left to ask. A league that is no longer asked loses
+    its rows, which stops its calls. Inside the caller's unit: no outbound work, no commit."""
     today = espn_day(now)
     last = today + timedelta(days=_guide_days(cfg))
     followed = _followed_ids()
@@ -615,7 +612,7 @@ def plan(now: datetime, cfg: dict, league_ids=None):
             if row is None:
                 db.session.add(SportsSourceFetch(source=SOURCE, target=target, kind=spec.kind,
                                                  league_id=league.id, next_due_at=now))
-            elif row.next_due_at is None:
+            elif row.next_due_at is None or row.next_due_at > now + ASK_EVERY:
                 row.next_due_at = now
         for target, row in have.items():
             if target_key(target) not in wanted and row.next_due_at is not None and not row.live_due:
@@ -648,27 +645,25 @@ def _next_due(kind: str, key: str, outcome: str, now: datetime):
         return now + REFUSED_RETRY
     if outcome not in (SPORTS_FETCH_OK, SPORTS_FETCH_EMPTY, SPORTS_FETCH_CHANGED):
         raise ValueError(f'no next ask for an ESPN outcome {outcome!r}')
-    if kind == SOURCE_FETCH_SEASON:
-        return now + timedelta(days=1)
-    if kind != SOURCE_FETCH_DAY:
+    if kind == SOURCE_FETCH_DAY:
+        day = key_day(key)
+        if day is None or day < espn_day(now):
+            return None
+    elif kind != SOURCE_FETCH_SEASON:
         raise ValueError(f'unknown ESPN fetch kind {kind!r}')
-    today = espn_day(now)
-    day = key_day(key)
-    if day is None or day < today:
-        return None
-    if outcome == SPORTS_FETCH_EMPTY:
-        return now + EMPTY_RECHECK
-    # OK, or CHANGED: a changed answer is asked again on the day's own cadence, the copy held standing.
-    return now + (timedelta(days=1) if (day - today).days <= DAILY_DAYS else LATER_EVERY)
+    # A changed answer is asked again like a good one, the copy held standing.
+    return now + ASK_EVERY
 
 
 def _due_query(now: datetime):
+    """What is due, a read of a game near its end first: a round of the schedule is about 35 calls, one
+    every 15 seconds, and a live read behind it would come after the game's LIVE_LEAD was nearly spent."""
     return (db.session.query(SportsSourceFetch.id, SportsSourceFetch.target, SportsSourceFetch.kind,
                              SportsLeague.tsdb_id)
             .join(SportsLeague, SportsLeague.id == SportsSourceFetch.league_id)
             .filter(SportsSourceFetch.source == SOURCE, SportsSourceFetch.next_due_at.isnot(None),
                     SportsSourceFetch.next_due_at <= now)
-            .order_by(SportsSourceFetch.next_due_at, SportsSourceFetch.id))
+            .order_by(SportsSourceFetch.live_due.desc(), SportsSourceFetch.next_due_at, SportsSourceFetch.id))
 
 
 def _state() -> SportsSourceState:
