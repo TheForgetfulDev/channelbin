@@ -273,7 +273,7 @@ class QueueTests(EspnCase):
         self.assertEqual(query, {'dates': '20990302', 'groups': '90', 'limit': str(sports_espn.LIMIT)})
         self.assertEqual(len(self.espn.calls), 4)
 
-    def test_days_0_to_2_daily_later_days_every_other_day_and_an_empty_day_in_3(self):
+    def test_every_day_is_asked_again_in_4_hours_with_games_or_without(self):
         self.follow()
         self.answer('20990302', [matchup(1, KINGS, JETS, '2099-03-03T00:00Z')])
         self.answer('20990303', [matchup(2, KINGS, JETS, '2099-03-04T00:00Z')])
@@ -281,16 +281,41 @@ class QueueTests(EspnCase):
         self.answer('20990305', [matchup(4, KINGS, JETS, '2099-03-06T00:00Z')])
         self.espn_turns()
         rows = self.rows()
-        gap = {t: (r.next_due_at - r.last_at).days for t, r in rows.items()}
-        self.assertEqual(gap, {'espn:1:20990302': 1, 'espn:1:20990303': 1, 'espn:1:20990304': 1,
-                               'espn:1:20990305': 2})
+        self.assertEqual(sorted(rows), [f'espn:1:2099030{d}' for d in range(2, 6)])
+        self.assertEqual({r.next_due_at - r.last_at for r in rows.values()}, {timedelta(hours=4)})
         self.espn.answers.clear()
         for r in rows.values():
             r.next_due_at = self.now
         db.session.commit()
         self.espn_turns(self.now + timedelta(hours=1))
         self.assertEqual({r.outcome for r in self.rows().values()}, {SPORTS_FETCH_EMPTY})
-        self.assertTrue(all((r.next_due_at - r.last_at).days == 3 for r in self.rows().values()))
+        self.assertEqual({r.next_due_at - r.last_at for r in self.rows().values()}, {timedelta(hours=4)})
+
+    def test_a_racing_season_is_asked_again_in_4_hours(self):
+        self.assertEqual(sports_espn._next_due(SOURCE_FETCH_SEASON, '2099', SPORTS_FETCH_OK, self.now),
+                         self.now + timedelta(hours=4))
+
+    def test_a_day_queued_further_off_than_4_hours_is_brought_in(self):
+        """Rows a slower schedule queued days ahead join this one at the next plan; one already due
+        sooner keeps its time."""
+        self.follow()
+        rows = self.rows()
+        far, near = sorted(rows)[:2]
+        rows[far].next_due_at = self.now + timedelta(hours=47)
+        rows[near].next_due_at = self.now + timedelta(hours=3)
+        db.session.commit()
+        sports_espn.plan(self.now, sports_data.load_config())
+        self.assertEqual(self.rows()[far].next_due_at, self.now)
+        self.assertEqual(self.rows()[near].next_due_at, self.now + timedelta(hours=3))
+
+    def test_a_live_read_goes_ahead_of_a_round_of_the_schedule(self):
+        self.follow()
+        last = sorted(self.rows())[-1]
+        for target, row in self.rows().items():
+            row.next_due_at = self.now if target == last else self.now - timedelta(minutes=5)
+            row.live_due = target == last
+        db.session.commit()
+        self.assertEqual(sports_espn._due_query(self.now).first().target, last)
 
     def test_a_day_that_passes_is_asked_no_more_and_the_next_one_is_added(self):
         self.follow()
@@ -842,21 +867,21 @@ class LiveTests(EspnCase):
         self.recording(self.now + timedelta(minutes=5), status='COMPLETED')
         row = self.arm(self.now)[f'espn:{self.league_id}:20990302']
         self.assertFalse(row.live_due)
-        self.assertGreater(row.next_due_at, self.now + timedelta(hours=12))
+        self.assertGreater(row.next_due_at, self.now + timedelta(hours=3))
 
     def test_a_day_read_in_the_last_10_minutes_is_not_read_again(self):
         self.run_day(self.IN, self.now - timedelta(minutes=5))
         self.recording(self.now + timedelta(minutes=5))
         row = self.arm(self.now)[f'espn:{self.league_id}:20990302']
         self.assertFalse(row.live_due)
-        self.assertGreater(row.next_due_at, self.now + timedelta(hours=12))
+        self.assertGreater(row.next_due_at, self.now + timedelta(hours=3))
 
     def test_a_game_espn_says_is_over_is_never_read_early(self):
         self.run_day(self.FINAL, self.now - timedelta(minutes=30))
         self.recording(self.now + timedelta(minutes=5))
         row = self.arm(self.now)[f'espn:{self.league_id}:20990302']
         self.assertFalse(row.live_due)
-        self.assertGreater(row.next_due_at, self.now + timedelta(hours=12))
+        self.assertGreater(row.next_due_at, self.now + timedelta(hours=3))
 
     def test_a_game_on_last_nights_list_asks_that_day_and_the_plan_leaves_it_due(self):
         """A game ESPN files under yesterday's Eastern day, still on after midnight."""
