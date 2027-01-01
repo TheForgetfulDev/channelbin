@@ -159,6 +159,7 @@ When ChannelBin moves the play to another channel (its feed died, a recording ne
 | `play-ending` | a play, with `ending` | "Are you still watching?" is up. Show it with a countdown |
 | `play-kept` | a play | The question is gone: it was answered, or the owner changed the wait. Take it down |
 | `play-live` | a play, with `rewind` | A play that was paused or behind is at live again, and `rewind.note` says why |
+| `play-commercials` | `{"play", "feed_id", "commercials"}` | What ChannelBin found of the commercials on the play, below. Only to an app that asked |
 | `play-ended` | a play, with `reason` and `text` | It ended. Show `text` in place of a dead picture |
 | `catalog-changed` | `{"version"}` | Fetch `/catalog` again |
 | `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
@@ -194,7 +195,28 @@ The play's state then carries `rewind`: `{"on", "why", "kept", "back", "live", "
 - **How far behind the picture is** between those answers is the app's to keep: the last `behind` a pause or a skip answered, plus the time spent paused since. `rewind.behind` in the state is where ChannelBin is sending from, which is ahead of the picture by what the player has loaded.
 - **`play-live`:** ChannelBin put a play that was behind back at live, in the response it has: the channel was switched, the pause ran past what is kept, the settings changed, or its folder failed. `rewind.note` is the sentence to show, and `rewind.turn` counts these.
 
-Pause, play and a skip are presses of the remote, so each starts the "Are you still watching?" wait again. Changing channel is a new play and lets go of the old one's place.
+Pause, play and a skip are presses of the remote, so each starts the "Are you still watching?" wait again. Changing channel is a new play and lets go of the old one's place. A pause the app made by itself (below) is sent with `"auto": true` and starts nothing again.
+
+## Commercials
+
+ChannelBin can work out which seconds of a live channel are commercials while a TV watches it, for the app to show and to turn its sound off for. It is a beta, for sports. Its owner switches on the looking and the muting apart. An app asks to be told with `commercials=1` on the stream request, or `commercials=everything` when its viewer wants it on every kind of show and not only sports, which has ChannelBin look whatever is on. That is asked once for a play: a viewer who changes it has it from the next channel they open. `commercials` in `hello`'s `capabilities` says a server has it.
+
+The app is then sent `play-commercials`, as soon as a commercial begins or ends and about every 2 seconds besides. `GET /plays/<play>` has the same `commercials` with all of it. Apart from `response`, every number is seconds into the response the TV is reading, which is a player's own position, as `position` is above.
+
+| Key | Meaning |
+|---|---|
+| `response` | Which response of the play the numbers are for. Another number is another response (after a `move`, a skip, or back to live): forget everything held, and while a new response is being opened ignore the old one's number |
+| `on` | Whether the channel is being looked at now. `why` is a sentence when it is not. What you were told before stays true: a source that stops or is replaced leaves you holding pictures that were answered already |
+| `mute` | Whether the owner lets TVs turn their sound off for it |
+| `sport` | Whether what is on counts as a sport. Only said while `on` is true: keep the last one for what you hold |
+| `answered` | How far the answers have come. Past it nothing is known yet. Null before the first one |
+| `learning_until` | The detector goes by how the channel has looked and sounded so far. Before this, its answers mean less |
+| `spans` | `[{"from", "to", "is", "unsure"}]`, oldest first. `is` is `show`, `ad`, or `ad_beside_show` for a commercial that shares the screen with the show. More may come: treat one you do not know as the show. `unsure` is that the detector was not sure |
+| `from` | Put `spans` in place of whatever you hold from this moment on, and keep what you hold before it |
+
+An answer comes 11 to 13 seconds after the picture it is about has reached ChannelBin, and is never changed. A picture that is further behind live than that is always reached by its answer in time. One that is not needs the app to wait: pause for the seconds it is short with `POST /plays/<play>/pause` and `{"position": 41.2, "auto": true}`, say on the screen why, and play on by yourself. Best done during a commercial, where nobody misses anything.
+
+Turn the sound off only for a second you hold as `ad`. Whatever is not known (past `answered`, no event for a while, a new response) is the show, with its sound on. When someone turns the sound back on by hand, send `POST /plays/<play>/ad-sound` with `{"sound": true, "position": 41.2}`: it is kept beside the answers, to see where they were wrong.
 
 ## Messages
 
@@ -257,9 +279,10 @@ ChannelBin can hold one build of ChannelBin TV for its TVs to update from. A per
 | `POST /plays/<play>/move` | Move it. Body: `keep` (`play` for just this play, or `game`, `league`, `sport`, `all`, `last`, `hide`), `reach` (`stream` or `one`), `reason`, `note`, and optionally `channel_id`, the channel the panel was opened on, so a play that has moved by itself since is not moved again, and `reopen` (above). Answers `moved`, `moved_to`, `message`. The same answers the website's dialog gives and keeps. Several players on one channel share one connection to the provider: a `move` from a login that is not a guest's also moves the others on it who have another channel to go to, and `message` does not say that anyone else was watching. A guest's moves only its own play. On a guest's login ChannelBin holds the TV to what the owner allowed: `403` when it may not move a play, and with `keep_fixed` the owner's answer is used whatever `keep` and `reach` say |
 | `GET /plays/<play>/stream.ts` | The play again on a new response, once, after a `move` whose answer (a refusal's too) said `reopen: true`. Same body as `/stream`. `409` when there is nothing to open again |
 | `POST /plays/<play>/still-watching` | The answer to "Are you still watching?". Answers the play's state, or `409` when it came too late |
-| `POST /plays/<play>/pause` | The TV paused its live play (above). Body `position`. Answers the play's state with `behind`, or `409` with why it cannot be paused |
+| `POST /plays/<play>/pause` | The TV paused its live play (above). Body `position`, and `auto` when the app did it by itself. Answers the play's state with `behind`, or `409` with why it cannot be paused |
 | `POST /plays/<play>/play` | The TV plays again after a pause. Answers the play's state |
 | `POST /plays/<play>/seek` | Start the play again `by` seconds from the picture at `position`, or `behind` seconds behind live, or at `"live"`. Answers the play's state with `behind` and `reopen` |
+| `POST /plays/<play>/ad-sound` | Someone turned the sound back on during a commercial, or off again. Body `sound` (true or false) and `position`. Answers `{"kept"}`, false when the channel is not being looked at any more |
 | `POST /plays/<play>/stopped` | The viewer left. Body `{"why": "changed_channel" \| "closed" \| "gave_up" \| "back"}`. Send it before starting the next play, so the connection is free at once. Answers the play's state |
 
 A TV reads and moves only its own plays: another TV's play id answers `404`.

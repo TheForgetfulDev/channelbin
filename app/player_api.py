@@ -54,7 +54,7 @@ API_VERSION = 1
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
                 'messages', 'reopen', 'channel_events', 'coming', 'hides', 'event_sort', 'game_rows',
-                'settings', 'instance', 'rewind')
+                'settings', 'instance', 'rewind', 'commercials')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -77,6 +77,9 @@ PLAY_ID_MAX = 64
 
 #: How often a TV's event stream looks at its plays.
 EVENT_TICK_SECONDS = 0.5
+#: How often a TV is told how far the answers about commercials have come while they say nothing
+#: new. A commercial beginning or ending is said at the next look.
+COMMERCIALS_SECONDS = 2.0
 #: A comment line this often keeps a proxy from closing the stream, and is when the stream
 #: asks again whether its TV may still listen (its login turned off, the TV removed).
 EVENT_KEEPALIVE_SECONDS = 15.0
@@ -985,6 +988,8 @@ class _PlayWatch:
         # play id -> (state, how many moves it had made, whether "Are you still watching?" is up,
         # how many times ChannelBin put it back at live)
         self.seen: dict = {}
+        # play id -> (what commercials_view() counts on from, what its last one said, when)
+        self.commercials: dict = {}
         self.look(first=True)
 
     def look(self, first: bool = False) -> list:
@@ -993,6 +998,8 @@ class _PlayWatch:
         events = []
         plays = output_feed.device_plays(self.device_id)
         for session in plays:
+            if not first:
+                events += self._commercials(session)
             view = play_view(session, self.whole, self.recordings, self.may_move)
             state = view['state'].upper()
             asked = view['ending'] is not None
@@ -1033,7 +1040,23 @@ class _PlayWatch:
         known = {s.play_id for s in plays}
         for play_id in [p for p in self.seen if p not in known]:
             del self.seen[play_id]
+            self.commercials.pop(play_id, None)
         return events
+
+    def _commercials(self, session) -> list:
+        """What is new of the commercials on one play: everything at the stream's first look and after
+        a new response, then what came since, every COMMERCIALS_SECONDS or as soon as one begins or
+        ends."""
+        told, was, at = self.commercials.get(session.play_id, (None, None, float('-inf')))
+        view, now_told = output_feed.commercials_view(session, told)
+        if view is None:
+            return []
+        says = (now_told[:3], *(view[k] for k in ('on', 'why', 'mute', 'sport')))
+        now = time.monotonic()
+        if says == was and len(view['spans']) < 2 and (now_told == told or now - at < COMMERCIALS_SECONDS):
+            return []
+        self.commercials[session.play_id] = (now_told, says, now)
+        return [('play-commercials', {'play': session.play_id, 'feed_id': session.feed_id, 'commercials': view})]
 
 
 # ── The event stream ───────────────────────────────────────────────────────────────────────
