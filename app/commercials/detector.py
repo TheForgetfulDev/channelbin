@@ -429,6 +429,13 @@ class Seconds:
         """Seconds of sound so far."""
         return self.n + self._have / 10
 
+    def waits(self):
+        """Seconds of real time until ready() may give another with nothing new having come, None when
+        only something new can bring one. Live channels come in lumps with up to 6 seconds between."""
+        if self._waited_from is None or self._patience is None:
+            return None
+        return max(0.0, self._patience - (self._clock() - self._waited_from))
+
     def _ten(self):
         rows = np.concatenate(self._rows)
         self._rows.clear()
