@@ -685,15 +685,27 @@ def build_screen_play_cmd(cfg: dict, clip_path: str, resume_at: float = 0.0) -> 
 FILE_PLAYBACK_BURST_SECONDS = 10
 
 
+#: Live, how many packets after each keyframe the commercial detector's ffmpeg decodes
+#: (build_ad_check_cmds()). A decoder holds back 16 pictures at the most.
+AD_CHECK_PACKETS_AFTER = 18
+
+
 def build_ad_check_cmds(cfg: dict, path: str = None) -> tuple:
     """The two ffmpeg commands app/commercials/worker.py reads a stream with: a live channel's
     MPEG-TS on stdin, or the file `path`.
 
     The first reads the whole stream: each keyframe as a small JPEG on stdout, the time of each on
     the pipe `{times}`, and the sound as 16 kHz stereo on the pipe `{sound}`, both counted from the
-    stream's start. The worker puts its own pipes' numbers in. Only keyframes are decoded, which is
+    stream's start. The worker puts its own pipes' numbers in. Only keyframes are read, which is
     what makes a live channel cost under a tenth of a core. The JPEG's size and quality are what
     the models were trained on (dev/tools/ad_bench.py), so changing either means training again.
+
+    Live, the few packets after each keyframe are decoded too, and their pictures dropped. A decoder
+    gives a picture out only once as many more have come as the stream may put out of order, and with
+    keyframes alone each of those is a whole keyframe away. With one every 2 s a picture came about
+    4 s late, and the JPEG one keyframe later again, since an encoder with several threads holds each
+    picture for the next: so one thread. The JPEGs are the same to the byte (dev/changelog/2489). A
+    file has no one waiting, so there it stays keyframes alone.
 
     The second decodes every frame of a short stretch of the file, `{frames}` at 30 a second from
     `{start}`, tiny and gray, to find the exact join at the edge of a break. Its frames are counted
@@ -703,11 +715,18 @@ def build_ad_check_cmds(cfg: dict, path: str = None) -> tuple:
     # Live, a jump in the timestamps is closed (build_pip_small_decoder_cmd() says why); a joined
     # file's timeline is already the one its breaks are counted in.
     source = ['-i', path] if path else ['-dts_delta_threshold', '1', '-f', 'mpegts', '-i', 'pipe:0']
-    decode = ffmpeg + ['-threads', '1', '-skip_frame', 'nokey'] + source + [
+    if path:
+        keyframes, only = ['-skip_frame', 'nokey'], ''
+    else:
+        # Register 0 counts the packets since the last keyframe.
+        keyframes = ['-bsf:v', f"noise=drop='if(key,0*st(0,0),gt(st(0,ld(0)+1),{AD_CHECK_PACKETS_AFTER}))'"]
+        only = 'select=key,'
+    decode = ffmpeg + ['-threads', '1'] + keyframes + source + [
         '-map', '0:v:0', '-vf',
-        'metadata=mode=add:key=keyframe:value=1,'
+        f'{only}metadata=mode=add:key=keyframe:value=1,'
         r"metadata=mode=print:key=keyframe:file='pipe\:{times}':direct=1,scale=384:216:flags=area",
-        '-fps_mode', 'passthrough', '-c:v', 'mjpeg', '-q:v', '5', '-flush_packets', '1', '-f', 'image2pipe', 'pipe:1',
+        '-fps_mode', 'passthrough', '-c:v', 'mjpeg', '-q:v', '5', '-threads:v', '1',
+        '-flush_packets', '1', '-f', 'image2pipe', 'pipe:1',
         '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-ac', '2', '-ar', '16000',
         '-flush_packets', '1', '-f', 's16le', 'pipe:{sound}']
     snap = ffmpeg + ['-threads', '2', '-ss', '{start}', '-copyts', '-start_at_zero'] + source + [

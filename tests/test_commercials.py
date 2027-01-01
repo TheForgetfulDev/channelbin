@@ -16,6 +16,7 @@ from unittest import mock
 
 import numpy as np
 
+from app import proc_utils
 from app.commercials import detector, image_model, service, worker
 from tests.support import clips
 
@@ -48,10 +49,18 @@ worker.main(lambda path: Net())
 
 def _clip(folder):
     """45 s of moving picture and a tone, a keyframe every 2 s, its colors turned over from exactly
-    17 s to 30.4 s. And the same without most of its sound, and without most of its picture."""
+    17 s to 30.4 s. And the same without most of its sound, and without most of its picture.
+    And 12 s at a channel's own rate, with pictures sent out of order as channels send them, and 30 s
+    with a keyframe only every 8."""
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=10:d=45',
                     '-f', 'lavfi', '-i', 'sine=440:d=45', '-vf', "negate=enable='between(t,17,30.35)'", '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '20',
                     '-c:a', 'aac', '-shortest', os.path.join(folder, 'clip.ts')], check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=12',
+                    '-f', 'lavfi', '-i', 'sine=440:d=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '60', '-bf', '3',
+                    '-c:a', 'aac', os.path.join(folder, 'channel.ts')], check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=10:d=30',
+                    '-f', 'lavfi', '-i', 'sine=440:d=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '80',
+                    '-c:a', 'aac', os.path.join(folder, 'rare.ts')], check=True)
     for name, short in (('no-sound', 'a'), ('no-picture', 'v')):
         long = {'a': 'v', 'v': 'a'}[short]
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', os.path.join(folder, 'clip.ts'), '-t', '10',
@@ -232,6 +241,47 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(check.version, MODELS.version)
         self._wait(lambda: ended == [None])
         self.assertFalse(check.feed(b'more'))
+
+    def test_a_live_picture_comes_before_the_next_keyframe_does(self):
+        """dev/docs/BUGS.md 2026-12-31 @ 09:34:50 PM: with keyframes alone ffmpeg held each picture
+        until as many more keyframes had come as the stream sends pictures out of order."""
+        channel = os.path.join(self.folder, 'channel.ts')
+        said = []
+        check, _ = self._open(on_picture=said.append)
+        with open(channel, 'rb') as f:
+            # Up to the keyframe after the fifth, and no end: nothing more has come.
+            check.feed(f.read(self._keyframes(channel)[5]))
+        self._wait(lambda: len(said) == 5)
+        self.assertEqual([round(a) for a in said], [0, 2, 4, 6, 8])
+
+    def test_a_live_answer_does_not_wait_for_the_next_lump_of_the_stream(self):
+        """dev/docs/BUGS.md 2026-12-31 @ 09:34:50 PM: channels come in lumps, and with nothing new
+        coming the process slept on answers it had only to wait half a second for."""
+        rare = os.path.join(self.folder, 'rare.ts')
+        check, answers = self._open()
+        with open(rare, 'rb') as f:
+            check.feed(f.read(self._keyframes(rare)[3]))
+        # Up to just before the keyframe at 24 s, so seven seconds have only the one at 16 s to go by.
+        self._wait(lambda: len(answers) >= 22 - detector.AHEAD)
+
+    @staticmethod
+    def _keyframes(path):
+        """Where in the file each keyframe begins."""
+        out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pos,flags',
+                              '-of', 'csv=p=0', path], capture_output=True, text=True, check=True).stdout
+        return [int(line.split(',')[0]) for line in out.split() if 'K' in line.split(',')[1]]
+
+    def test_live_and_a_file_are_given_the_same_pictures(self):
+        """The packets let through to push each keyframe's picture out leave none of their own."""
+        channel = os.path.join(self.folder, 'channel.ts')
+        given = []
+        for path in (None, channel):
+            cmd = proc_utils.build_ad_check_cmds(CFG, path)[0]
+            cmd = [part.replace('pipe\\:{times}', '/dev/null') for part in cmd[:cmd.index('pipe:1') + 1]]
+            with open(channel, 'rb') as f:
+                given.append(subprocess.run(cmd, stdin=f, capture_output=True, check=True).stdout)
+        self.assertEqual(given[0].count(b'\xff\xd8\xff'), 6)
+        self.assertEqual(given[0], given[1])
 
     def test_whoever_asks_the_same_stream_gets_the_same_answers(self):
         checks = [self._open() for _ in range(2)]

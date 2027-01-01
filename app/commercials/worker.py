@@ -176,7 +176,7 @@ class Check:
                 if not live:
                     wait.register(self._sock, selectors.EVENT_READ)     # _called_off()
                 while any(fd in wait.get_map() for fd in fds):
-                    for key, _ in wait.select():
+                    for key, _ in wait.select(seconds.waits()):
                         if key.fileobj is self._sock:
                             self._stopped.set()
                             return None
