@@ -2,7 +2,8 @@
 
 Every second is described by a picture and its sound. A small trained model says how ad-like it is,
 a second one weighs that against what is usual on this channel, and a model of how breaks run turns
-the answers into show, ad, or an ad beside the show.
+the answers into show, ad, or an ad beside the show. Live, a third then puts the start and the end of a
+break where they belong (third_look).
 
     Seconds   puts the pictures and the sound of a stream together, one second after another
     Live      answers each second once AHEAD more have come; its memory stops growing after an hour
@@ -36,7 +37,8 @@ HOP = RATE // 10         # sound numbers every 0.1 s
 WIN = 2048
 BANDS = 24
 
-#: The shortest a break and a stretch of show between two are taken to be, in seconds.
+#: The shortest a break and a stretch of show between two are taken to be, in seconds. Live, that only
+#: steadies what the second stage says; the third decides, and STILL is what keeps it from flicking.
 MIN_LEN = {SHOW: 45, AD: 40, SIDE: 40}
 MEAN_LEN = {SHOW: 480, AD: 150, SIDE: 120}
 #: Neighboring seconds say nearly the same thing, so each counts for this much of a vote.
@@ -48,6 +50,14 @@ LOOK = 5
 AHEAD = SMOOTH + 2 * LOOK
 #: How far back each of the second stage's four averages goes.
 BACKS = (2, 10, 30, 90)
+
+#: What the third stage reads, live, in seconds from the one it judges: the first stage's answers and
+#: how much the picture and the sound change, from so far back to AHEAD, and the second's at these.
+JOIN_BACK, CHANGE_BACK, VOTES_AT = 8, 5, (-4, 0, 2, LOOK)
+#: A break starts once the third stage is this sure of an ad, and is over once it is no more than this
+#: sure. Within STILL seconds of the last change it has to be surer still, so the sound does not flick.
+STARTS, ENDS = 0.65, 0.15
+STARTS_AGAIN, ENDS_AGAIN, STILL = 0.9, 0.05, 10
 
 #: A logo is looked for in blocks of this many seconds, this many blocks back (and, in a finished
 #: file, ahead).
@@ -243,7 +253,7 @@ def against_usual(clues, usual):
     return np.clip((clues - low) / (high - low + 0.05), -0.5, 1.5)
 
 
-# ── The two stages, and how breaks run ──────────────────────────────────────
+# ── The stages, and how breaks run ──────────────────────────────────────────
 
 def window(x, back, ahead):
     """The mean of each row with the `back` rows before it and `ahead` after, ends clipped."""
@@ -254,14 +264,56 @@ def window(x, back, ahead):
 
 
 def leaning(says, clues):
-    return np.column_stack([says[:, AD] - np.logaddexp(says[:, SHOW], says[:, SIDE]),
-                            says[:, SIDE] - says[:, SHOW], clues])
+    return np.column_stack([ad_over_rest(says), says[:, SIDE] - says[:, SHOW], clues])
 
 
 def second_look(lean, ahead):
     """What the second stage reads: how ad-like it has been lately, and is about to be, next to
     whether the logo is up and the scene has been on before."""
     return np.concatenate([window(lean, back, min(back, ahead)) for back in BACKS], 1)
+
+
+def ad_over_rest(says):
+    """How much likelier an ad is than the show and an ad beside it together, as log odds."""
+    return says[:, AD] - np.logaddexp(says[:, SHOW], says[:, SIDE])
+
+
+def third_look(n, votes, first, pics, low):
+    """What the third stage reads for each second in `n`, to tell where a break really starts and ends.
+    The stages before it read averages, which blur a join over several seconds: the sound came back a
+    median of 6 s late (dev/changelog/2499). This has each second by itself: `votes` the second stage's
+    log odds of an ad and `first` the first stage's, `pics` the pictures' descriptions, and `low` how
+    quiet the sound got. An index past either end reads the last second there is."""
+    def at(x, k):
+        return x[np.clip(n + k, 0, len(x) - 1)]
+
+    def unlike(size):
+        sides = [sum(at(pics, k) for k in range(a, a + size)) for a in (-size, 0)]
+        before, after = (s / np.linalg.norm(s, axis=1, keepdims=True) for s in sides)
+        return 1 - (before * after).sum(1)
+    changed = np.concatenate([[0], 1 - (pics[1:] * pics[:-1]).sum(1)])
+    return np.column_stack([at(votes, k) for k in VOTES_AT]
+                           + [at(first, k) for k in range(-JOIN_BACK, AHEAD + 1)]
+                           + [at(x, k) for x in (changed, low) for k in range(-CHANGE_BACK, AHEAD + 1)]
+                           + [unlike(3), unlike(6)]).astype(np.float32)
+
+
+class Joins:
+    """Live, settles each second. The third stage says whether it is an ad, and holds to that until it is
+    sure; how breaks run only tells the show from an ad beside it."""
+
+    def __init__(self):
+        self._ad, self._since = False, STILL
+
+    def add(self, share, ad):
+        """(state, how likely each state is) from Runs' share and the third stage's likelihood of an ad."""
+        still = self._since < STILL
+        now = ad > ((ENDS_AGAIN if still else ENDS) if self._ad else (STARTS_AGAIN if still else STARTS))
+        self._ad, self._since = now, 0 if now != self._ad else self._since + 1
+        rest = share[SHOW] + share[SIDE]
+        beside = share[SIDE] / rest if rest > 0 else 0.0
+        share = np.array([(1 - ad) * (1 - beside), ad, (1 - ad) * beside])
+        return AD if now else SIDE if beside > 0.5 else SHOW, share
 
 
 class Linear:
@@ -275,8 +327,9 @@ class Linear:
 
 
 class Trees:
-    """The second stage: boosted trees, every node of every tree in one table. A leaf points at
-    itself, so a walk of `depth` steps always ends on one."""
+    """The second and third stages: boosted trees, every node of every tree in one table. A leaf points
+    at itself, so a walk of `depth` steps always ends on one. One that tells only two things apart has
+    one sum for the second of them, and the first stands at 0."""
 
     def __init__(self, feature, threshold, left, right, value, roots, owner, start, depth):
         self.feature, self.threshold, self.left, self.right = feature, threshold, left, right
@@ -293,7 +346,7 @@ class Trees:
             value = self.value[at]
             for k in range(len(self.start)):
                 out[a:a + 2048, k] = self.start[k] + value[:, self.owner == k].sum(1)
-        return _log_shares(out)
+        return _log_shares(out if out.shape[1] > 1 else np.column_stack([np.zeros(len(out)), out]))
 
 
 def _log_shares(z):
@@ -302,7 +355,7 @@ def _log_shares(z):
 
 
 class Models:
-    """The trained models: the first stage, and a second stage each for live and for a file."""
+    """The trained models: the first stage, a second stage each for live and for a file, and live's third."""
 
     def __init__(self, path=MODEL_FILE):
         raw = Path(path).read_bytes()
@@ -312,7 +365,8 @@ class Models:
             self.first = Linear(*(f[f'first_{k}'] for k in ('mean', 'scale', 'coef', 'intercept')))
             self.second = {w: Trees(*(f[f'{w}_{k}'] for k in (
                 'feature', 'threshold', 'left', 'right', 'value', 'roots', 'owner', 'start', 'depth')))
-                for w in ('live', 'whole')}
+                for w in ('live', 'whole', 'joins')}
+            self.third = self.second.pop('joins')
             self.prior = {w: f[f'{w}_prior'] for w in ('live', 'whole')}
 
     def votes(self, when, looked):
@@ -496,6 +550,9 @@ class Live:
         self._clues, self._scaled = _Tail(USUAL + 1), _Tail(AHEAD + 1)
         self._few = _Tail(FAR // 3 + 1)
         self._lean = _Tail(max(BACKS) + AHEAD)
+        # What third_look() reads. The second being answered is AHEAD back, and it looks further back still.
+        self._pics, self._low, self._first, self._votes = (_Tail(JOIN_BACK + AHEAD + 1) for _ in range(4))
+        self._joins = Joins()
         self._usual = None
         self._voted = self._answered = 0
 
@@ -503,8 +560,12 @@ class Live:
         n, self.n = self.n, self.n + 1
         level = sound[None, :, 0]
         self._loud += float(level.mean())
-        self._raw.add(np.concatenate([says * 8, sound_columns(
-            level, sound[None, :, 1], sound[None, :, 2:], np.array([self._loud / self.n]))[0]]).astype(np.float32))
+        row = np.concatenate([says * 8, sound_columns(
+            level, sound[None, :, 1], sound[None, :, 2:], np.array([self._loud / self.n]))[0]]).astype(np.float32)
+        self._raw.add(row)
+        self._pics.add(says)
+        self._low.add(level.min())
+        self._first.add(ad_over_rest(self._models.first.says(row[None]))[0])
         if n % 3 == 0:
             self._few.add(says)
         many = len(self._few)
@@ -528,13 +589,21 @@ class Live:
             m = self._voted
             a = max(0, m - max(BACKS))
             looked = second_look(self._lean.rows(a, min(m + LOOK + 1, len(self._lean))), LOOK)[m - a:m - a + 1]
-            out += self._runs.add(self._models.votes('live', looked)[0])
+            votes = self._models.votes('live', looked)
+            self._votes.add(ad_over_rest(votes)[0])
+            out += self._runs.add(votes[0])
             self._voted += 1
         if end:
             out += self._runs.finish()
-        answers = [(self._answered + i, STATES[int(share.argmax())], share) for i, share in enumerate(out)]
-        self._answered += len(out)
-        return answers
+        return [self._settled(share) for share in out]
+
+    def _settled(self, share):
+        m = self._answered
+        self._answered += 1
+        a = max(0, m - JOIN_BACK)
+        looked = third_look(np.array([m - a]), *(
+            t.rows(a, min(m + AHEAD + 1, len(t))) for t in (self._votes, self._first, self._pics, self._low)))
+        return (m, *self._joins.add(share, float(np.exp(self._models.third.says(looked)[0, 1]))))
 
     def finish(self):
         return self._go_on(end=True)

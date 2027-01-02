@@ -48,7 +48,8 @@ class TvCase(PlayerCase):
     def say(self, check, *runs, sure=0.99):
         for state, seconds in runs:
             for _ in range(seconds):
-                check._answer(len(check._said), state, [sure, 1 - sure])
+                check._answer(len(check._said), state,
+                              [sure if state == each else (1 - sure) / 2 for each in live.LETTERS])
 
     def sent(self, conn, *at):
         """The connection's bytes, a second to a chunk, ending at each timestamp of `at`."""
@@ -250,6 +251,16 @@ class SureTests(TvCase):
         self.assertEqual([x['unsure'] for x in self.view(s)['spans']], [False])
         self.say(check, (SHOW, 5), sure=0.5)
         self.assertEqual([x['unsure'] for x in self.view(s)['spans']], [False, True])
+
+    def test_it_is_how_sure_it_is_of_what_it_says(self):
+        # A break holds on through seconds that are likelier the show, and it is not sure of those.
+        s, conn = self.on_channel()
+        self.sent(conn, 100)
+        self.read(s)
+        check = self.check(conn)
+        for second in range(10):
+            check._answer(second, AD, [0.8, 0.2, 0.0])
+        self.assertEqual([(x['is'], x['unsure']) for x in self.view(s)['spans']], [(AD, True)])
 
 
 class WhichTests(TvCase):

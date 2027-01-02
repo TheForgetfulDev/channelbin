@@ -5138,7 +5138,7 @@ class CommercialCheck(db.Model):
 
     - `programs`: [[second, title, start, stop, SportsEvent id]], each from the second it was seen at.
     - `answers`: {"is": one letter a second (s show, a commercial, b commercial beside the show), "sure":
-      [the likeliest one's percent], "took": [seconds from when it had arrived to its answer]}.
+      [that one's percent], "took": [seconds from when it had arrived to its answer]}.
     - `measures`: {"clock": [[second, seconds after started_at it had arrived]], every 10, "jumps": [[second,
       seconds the stream's own timestamps skipped there]], "pictures":
       what each TV said it was showing (live.PICTURE_KEYS), "presses": the sound turned back on or off and
