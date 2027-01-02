@@ -55,10 +55,10 @@ PICTURES_KEPT = 8640
 #: has looked and sounded so far.
 LEARNING_SECONDS = 180
 #: "Not sure" is the detector's own sureness, averaged over the last UNSURE_OVER answers, under
-#: UNSURE_BELOW percent. On the two games checked live it was up 2% of the time and a third of what it
-#: was up on was wrong. Nothing is muted or left alone because of it: muting only when sure missed
-#: 75 more seconds of commercials in one game to save 18 of the show (dev/changelog/2490).
-UNSURE_OVER, UNSURE_BELOW = 5, 80
+#: UNSURE_BELOW percent. On the US sports recordings that is 2% of the time, and a third of what it is up
+#: on is wrong (dev/changelog/2499). Nothing is muted or left alone because of it: muting only when sure
+#: missed 75 more seconds of commercials in one game to save 18 of the show (dev/changelog/2490).
+UNSURE_OVER, UNSURE_BELOW = 5, 60
 #: How long a program still counts as a sport after the guide last said one was on: a game runs
 #: past its listing, and a TV that mutes sports only keeps muting it.
 SPORT_LASTS_SECONDS = 45 * 60.0
@@ -223,7 +223,7 @@ class LiveCheck:
                 self._arrived.popleft()
             came = self._arrived[0][1] if self._arrived else None
             self._said.append(LETTERS[state])
-            self._sure.append(round(100 * max(share)))
+            self._sure.append(round(100 * share[list(LETTERS).index(state)]))
             self._took.append(None if came is None else round(now - came, 1))
             late = self._sure[-UNSURE_OVER:]
             is_now = [LETTERS[state], sum(late) < UNSURE_BELOW * len(late)]

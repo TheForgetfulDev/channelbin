@@ -112,12 +112,50 @@ class LiveTests(unittest.TestCase):
             for i, second in enumerate(_seconds(1500)):
                 judge.add(*second)
                 if i in (1199, 1499):
-                    sizes.append([len(t._rows) for t in (judge._raw, judge._clues, judge._scaled, judge._few,
-                                                         judge._lean)])
+                    sizes.append([len(t._rows) for t in tails(judge)])
                     self.assertLessEqual(len(judge._logo._blocks), detector.REACH)
                     self.assertLessEqual(len(judge._runs._waiting), detector.LOOK)
-        for t, held in zip((judge._raw, judge._clues, judge._scaled, judge._few, judge._lean), sizes[1]):
+        for t, held in zip(tails(judge), sizes[1]):
             self.assertLess(held, 2 * t._keep)
+
+    def test_it_reads_a_join_as_it_was_taught_to(self):
+        # The third stage is taught on whole recordings at once, and live it has only a few seconds of each.
+        seconds, judge, looked = _seconds(150), detector.Live(MODELS), []
+        kept = {'_votes': [], '_first': [], '_pics': [], '_low': []}
+        for name, rows in kept.items():
+            tail = getattr(judge, name)
+            tail.add = lambda row, rows=rows, add=tail.add: (rows.append(row), add(row))
+        real = detector.third_look
+        with mock.patch.object(detector, 'third_look', lambda *a: looked.append(real(*a)) or looked[-1]):
+            for second in seconds:
+                judge.add(*second)
+            judge.finish()
+        whole = real(np.arange(150), *(np.array(rows) for rows in kept.values()))
+        np.testing.assert_allclose(np.concatenate(looked), whole, atol=1e-5)
+
+
+def tails(judge):
+    return [t for t in vars(judge).values() if isinstance(t, detector._Tail)]
+
+
+class JoinsTests(unittest.TestCase):
+
+    def test_a_break_starts_when_it_is_sure_and_holds_until_it_is_sure_of_the_show(self):
+        joins = detector.Joins()
+        likely = [0.5, 0.7, *[0.3] * 12, 0.1, 0.5]
+        self.assertEqual([joins.add(np.array([0.5, 0.5, 0]), ad)[0] for ad in likely],
+                         [detector.SHOW, *[detector.AD] * 13, detector.SHOW, detector.SHOW])
+
+    def test_the_sound_does_not_flick(self):
+        joins = detector.Joins()
+        likely = [0.7, 0.1, 0.7, 0.1, 0.04, 0.8, 0.95]
+        self.assertEqual([joins.add(np.array([0.5, 0.5, 0]), ad)[0] for ad in likely],
+                         [*[detector.AD] * 4, detector.SHOW, detector.SHOW, detector.AD])
+
+    def test_an_ad_beside_the_show_is_still_told_from_the_show(self):
+        state, share = detector.Joins().add(np.array([0.1, 0.5, 0.4]), 0.2)
+        self.assertEqual(state, detector.SIDE)
+        np.testing.assert_allclose(share, [0.16, 0.2, 0.64])
 
 
 class WholeTests(unittest.TestCase):
